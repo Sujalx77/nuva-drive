@@ -1,6 +1,7 @@
 mod app;
 mod icons;
 mod model;
+mod motion;
 mod theme;
 mod thumbnails;
 

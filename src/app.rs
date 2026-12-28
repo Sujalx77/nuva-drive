@@ -1,5 +1,6 @@
 use crate::icons;
 use crate::model::{format_bytes, FileEntry, FolderItem, NavView, SortOrder, ViewMode};
+use crate::motion;
 use crate::theme::{apply_theme, Palette};
 use crate::thumbnails::{make_sample_texture, SampleArt};
 use eframe::egui::{
@@ -439,15 +440,15 @@ impl NuvaDriveApp {
                     Vec2::new(width - 24.0, 36.0),
                 );
                 let new_resp = ui.interact(new_btn_rect, Id::new("btn_new"), Sense::click());
-                ui.painter().rect_filled(
-                    new_btn_rect,
-                    8.0,
-                    if new_resp.hovered() {
-                        p.accent_hover
-                    } else {
-                        p.accent
-                    },
+                let new_hover = motion::smooth_hover(ctx, Id::new("btn_new_anim"), new_resp.hovered(), 0.14);
+                let new_color = Color32::from_rgb(
+                    (p.accent.r() as f32 + (p.accent_hover.r() as f32 - p.accent.r() as f32) * new_hover) as u8,
+                    (p.accent.g() as f32 + (p.accent_hover.g() as f32 - p.accent.g() as f32) * new_hover) as u8,
+                    (p.accent.b() as f32 + (p.accent_hover.b() as f32 - p.accent.b() as f32) * new_hover) as u8,
                 );
+                ui.painter().rect_filled(new_btn_rect, 8.0, new_color);
+                let now_time = ctx.input(|i| i.time);
+                motion::draw_shimmer_sweep(ui.painter(), new_btn_rect, now_time, 4.2, 58);
                 ui.painter().text(
                     new_btn_rect.center(),
                     Align2::CENTER_CENTER,
@@ -722,11 +723,10 @@ impl NuvaDriveApp {
                 } else {
                     (used as f32 / self.storage_quota_bytes as f32).clamp(0.03, 1.0)
                 };
-                ui.painter().rect_filled(
-                    Rect::from_min_size(bar.min, Vec2::new(bar.width() * frac, bar.height())),
-                    2.0,
-                    p.accent,
-                );
+                let fill_bar = Rect::from_min_size(bar.min, Vec2::new(bar.width() * frac, bar.height()));
+                ui.painter().rect_filled(fill_bar, 2.0, p.accent);
+                let now_time = ctx.input(|i| i.time);
+                motion::draw_shimmer_sweep(ui.painter(), bar, now_time, 3.6, 48);
                 ui.painter().text(
                     Pos2::new(card_rect.right() - 12.0, card_rect.top() + 56.0),
                     Align2::RIGHT_CENTER,
@@ -750,12 +750,14 @@ impl NuvaDriveApp {
                     self.show_storage_modal = true;
                 }
 
-                // Bottom status & Get Started
+                // Bottom status & Get Started with animated breathing dot
                 let status_y = card_rect.bottom() + 22.0;
-                ui.painter().circle_filled(
+                motion::draw_breathing_dot(
+                    ui.painter(),
                     Pos2::new(footer_rect.left() + 18.0, status_y),
                     3.2,
                     p.success,
+                    now_time,
                 );
                 ui.painter().text(
                     Pos2::new(footer_rect.left() + 27.0, status_y),
@@ -1206,19 +1208,28 @@ impl NuvaDriveApp {
                             ui.horizontal(|ui| {
                                 ui.add_space(pad);
                                 for folder in &self.folders {
-                                    let (fr, fresp) = ui.allocate_exact_size(
+                                    let (fr_raw, fresp) = ui.allocate_exact_size(
                                         Vec2::new(224.0, 56.0),
                                         Sense::click(),
                                     );
+                                    let f_hover = motion::smooth_hover(
+                                        ctx,
+                                        Id::new(("folder_hover", folder.id)),
+                                        fresp.hovered(),
+                                        0.16,
+                                    );
+                                    let fr = fr_raw.translate(Vec2::new(0.0, -1.5 * f_hover));
                                     ui.painter().rect_filled(
                                         fr,
                                         9.0,
                                         if fresp.hovered() { p.card_hover_bg } else { p.card_bg },
                                     );
+                                    let pointer = ctx.input(|i| i.pointer.hover_pos());
+                                    motion::draw_spotlight_glow(ui.painter(), fr, pointer, p.accent, f_hover);
                                     ui.painter().rect_stroke(
                                         fr,
                                         9.0,
-                                        Stroke::new(1.0, if fresp.hovered() { p.border_strong } else { p.border_card }),
+                                        Stroke::new(1.0 + 0.3 * f_hover, if fresp.hovered() { p.accent.gamma_multiply(0.55) } else { p.border_card }),
                                         egui::StrokeKind::Inside,
                                     );
                                     icons::draw_folder_filled(
@@ -1336,12 +1347,19 @@ impl NuvaDriveApp {
                                             break;
                                         }
                                         let file = &visible[idx];
-                                        let (cr, resp) = ui.allocate_exact_size(
+                                        let (cr_raw, resp) = ui.allocate_exact_size(
                                             Vec2::new(card_w, card_h),
                                             Sense::click(),
                                         );
                                         let selected = self.selected_ids.contains(&file.id);
                                         let hovered = resp.hovered();
+                                        let c_hover = motion::smooth_hover(
+                                            ctx,
+                                            Id::new(("file_hover", file.id)),
+                                            hovered,
+                                            0.16,
+                                        );
+                                        let cr = cr_raw.translate(Vec2::new(0.0, -2.5 * c_hover));
 
                                         ui.painter().rect_filled(cr, Palette::CARD_RADIUS, p.card_bg);
 
@@ -1424,12 +1442,14 @@ impl NuvaDriveApp {
                                             p.text_muted,
                                         );
 
+                                        let pointer = ctx.input(|i| i.pointer.hover_pos());
+                                        motion::draw_spotlight_glow(ui.painter(), cr, pointer, p.accent, c_hover * 0.85);
                                         ui.painter().rect_stroke(
                                             cr,
                                             Palette::CARD_RADIUS,
                                             Stroke::new(
-                                                if selected || hovered { 1.3 } else { 1.0 },
-                                                if selected { p.accent } else if hovered { p.border_strong } else { p.border_card },
+                                                if selected { 1.4 } else { 1.0 + 0.35 * c_hover },
+                                                if selected { p.accent } else if hovered { p.accent.gamma_multiply(0.6) } else { p.border_card },
                                             ),
                                             egui::StrokeKind::Inside,
                                         );
@@ -1510,6 +1530,16 @@ impl NuvaDriveApp {
                                         Color32::from_rgb(7, 9, 12)
                                     },
                                 );
+                                let now_time = ctx.input(|i| i.time);
+                                let pointer = ctx.input(|i| i.pointer.hover_pos());
+                                let dz_hover = motion::smooth_hover(
+                                    ctx,
+                                    Id::new("dz_hover_anim"),
+                                    dz_resp.hovered() || self.is_dragging_files,
+                                    0.18,
+                                );
+                                motion::draw_aurora_line(ui.painter(), dz_r, now_time, p.accent);
+                                motion::draw_spotlight_glow(ui.painter(), dz_r, pointer, p.accent, 0.35 + dz_hover * 0.65);
                                 icons::draw_dashed_rect(
                                     ui.painter(),
                                     dz_r,
@@ -1961,24 +1991,36 @@ impl NuvaDriveApp {
     fn draw_toast(&mut self, ctx: &egui::Context) {
         let now = ctx.input(|i| i.time);
         if let Some((msg, until)) = &self.toast {
-            if now >= *until {
+            let remaining = (*until - now) as f32;
+            if remaining <= 0.0 {
                 self.toast = None;
                 return;
             }
+            let age = (2.8 - remaining).clamp(0.0, 2.8);
+            let enter = motion::ease_out_expo((age / 0.25).clamp(0.0, 1.0));
+            let exit = (remaining / 0.3).clamp(0.0, 1.0);
+            let alpha_mul = (enter * exit).clamp(0.0, 1.0);
+            let offset_y = (1.0 - enter) * 18.0;
+
             egui::Area::new(Id::new("nuva_toast"))
-                .anchor(Align2::RIGHT_BOTTOM, Vec2::new(-22.0, -22.0))
+                .anchor(Align2::RIGHT_BOTTOM, Vec2::new(-22.0, -22.0 + offset_y))
                 .order(egui::Order::Tooltip)
                 .show(ctx, |ui| {
+                    let bg = self.palette.modal_bg.gamma_multiply(alpha_mul);
+                    let border = self.palette.accent.gamma_multiply(0.55 * alpha_mul);
                     egui::Frame::NONE
-                        .fill(self.palette.modal_bg)
-                        .stroke(Stroke::new(1.0, self.palette.border_strong))
+                        .fill(bg)
+                        .stroke(Stroke::new(1.0, border))
                         .corner_radius(CornerRadius::same(8))
                         .inner_margin(Margin::symmetric(14, 9))
                         .show(ui, |ui| {
-                            ui.label(RichText::new(msg).size(12.5).color(self.palette.text_primary));
+                            ui.label(
+                                RichText::new(msg)
+                                    .size(12.5)
+                                    .color(self.palette.text_primary.gamma_multiply(alpha_mul)),
+                            );
                         });
                 });
-            ctx.request_repaint_after(std::time::Duration::from_millis(250));
         }
     }
 }
@@ -1990,5 +2032,7 @@ impl eframe::App for NuvaDriveApp {
         self.draw_main_area(ctx);
         self.draw_modals(ctx);
         self.draw_toast(ctx);
+        // Keep ambient shimmer, breathing status dot & aurora line smooth
+        ctx.request_repaint_after(std::time::Duration::from_millis(33));
     }
 }
