@@ -979,12 +979,12 @@ impl NuvaDriveApp {
                     self.palette = if self.is_oled {
                         Palette::oled_black()
                     } else {
-                        Palette::soft_slate()
+                        Palette::light_white()
                     };
                     apply_theme(ctx, self.palette);
                     self.set_toast(
                         ctx,
-                        if self.is_oled { "Switched to Pure Black" } else { "Switched to Soft Slate" },
+                        if self.is_oled { "Switched to Pure Black" } else { "Switched to White theme" },
                     );
                 }
 
@@ -1527,7 +1527,7 @@ impl NuvaDriveApp {
                                     if dz_resp.hovered() || self.is_dragging_files {
                                         p.accent_soft_bg
                                     } else {
-                                        Color32::from_rgb(7, 9, 12)
+                                        p.card_bg
                                     },
                                 );
                                 let now_time = ctx.input(|i| i.time);
@@ -1707,7 +1707,7 @@ impl NuvaDriveApp {
                     ui.label(RichText::new("1. Click + New or drag files directly into the dropzone.").color(p.text_secondary));
                     ui.label(RichText::new("2. Star important files to pin them to the Starred tab.").color(p.text_secondary));
                     ui.label(RichText::new("3. Press Ctrl+K anytime to quickly search files.").color(p.text_secondary));
-                    ui.label(RichText::new("4. Toggle Grid/List view or OLED/Slate theme in the header.").color(p.text_secondary));
+                    ui.label(RichText::new("4. Toggle Grid/List view or Pure Black/White theme in the header.").color(p.text_secondary));
                     ui.add_space(12.0);
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                         if ui.button("Got it").clicked() {
@@ -1822,7 +1822,7 @@ impl NuvaDriveApp {
                         // Preview content area
                         let content_h = (ui.available_height() - 44.0).max(200.0);
                         egui::Frame::NONE
-                            .fill(Color32::from_rgb(5, 6, 8))
+                            .fill(if p.is_dark { Color32::from_rgb(5, 6, 8) } else { p.card_bg })
                             .corner_radius(CornerRadius::same(8))
                             .inner_margin(Margin::same(10))
                             .show(ui, |ui| {

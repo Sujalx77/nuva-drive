@@ -1,8 +1,9 @@
 use eframe::egui::{self, Color32, CornerRadius, Stroke, Vec2};
 
-/// Dynamic palette supporting OLED Pure Black (default) and Soft Dark Slate.
+/// Dynamic palette supporting OLED Pure Black (default) and Clean White light theme.
 #[derive(Clone, Copy)]
 pub struct Palette {
+    pub is_dark: bool,
     pub sidebar_bg: Color32,
     pub header_bg: Color32,
     pub canvas_bg: Color32,
@@ -38,6 +39,7 @@ impl Palette {
 
     pub fn oled_black() -> Self {
         Self {
+            is_dark: true,
             sidebar_bg: Color32::from_rgb(7, 9, 12),
             header_bg: Color32::from_rgb(5, 7, 9),
             canvas_bg: Color32::from_rgb(0, 0, 0),
@@ -66,28 +68,45 @@ impl Palette {
         }
     }
 
-    pub fn soft_slate() -> Self {
+    pub fn light_white() -> Self {
         Self {
-            sidebar_bg: Color32::from_rgb(14, 18, 24),
-            header_bg: Color32::from_rgb(12, 16, 22),
-            canvas_bg: Color32::from_rgb(10, 13, 18),
-            card_bg: Color32::from_rgb(19, 24, 32),
-            card_hover_bg: Color32::from_rgb(28, 35, 46),
-            input_bg: Color32::from_rgb(19, 24, 32),
-            modal_bg: Color32::from_rgb(19, 24, 32),
+            is_dark: false,
+            sidebar_bg: Color32::from_rgb(246, 248, 251),
+            header_bg: Color32::from_rgb(255, 255, 255),
+            canvas_bg: Color32::from_rgb(255, 255, 255),
+            card_bg: Color32::from_rgb(247, 249, 252),
+            card_hover_bg: Color32::from_rgb(236, 241, 248),
+            input_bg: Color32::from_rgb(244, 246, 250),
+            modal_bg: Color32::from_rgb(255, 255, 255),
 
-            border_subtle: Color32::from_rgb(30, 38, 49),
-            border_card: Color32::from_rgb(38, 47, 60),
-            border_strong: Color32::from_rgb(58, 70, 88),
+            border_subtle: Color32::from_rgb(228, 233, 240),
+            border_card: Color32::from_rgb(214, 222, 232),
+            border_strong: Color32::from_rgb(184, 196, 212),
 
-            ..Self::oled_black()
+            text_primary: Color32::from_rgb(16, 22, 32),
+            text_secondary: Color32::from_rgb(72, 84, 102),
+            text_muted: Color32::from_rgb(118, 130, 148),
+
+            accent: Color32::from_rgb(24, 132, 220),
+            accent_hover: Color32::from_rgb(16, 114, 198),
+            accent_soft_bg: Color32::from_rgb(226, 240, 254),
+            accent_soft_border: Color32::from_rgb(168, 208, 246),
+            accent_text: Color32::from_rgb(18, 112, 196),
+
+            success: Color32::from_rgb(22, 163, 74),
+            star_gold: Color32::from_rgb(217, 144, 16),
+            danger_text: Color32::from_rgb(210, 54, 68),
         }
     }
 }
 
 pub fn apply_theme(ctx: &egui::Context, p: Palette) {
     let mut style = (*ctx.style()).clone();
-    let mut visuals = egui::Visuals::dark();
+    let mut visuals = if p.is_dark {
+        egui::Visuals::dark()
+    } else {
+        egui::Visuals::light()
+    };
 
     visuals.panel_fill = p.canvas_bg;
     visuals.window_fill = p.modal_bg;
