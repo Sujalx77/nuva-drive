@@ -1119,7 +1119,8 @@ impl NuvaDriveApp {
                                             self.dl_batch_done = 0;
                                             self.dl_batch_current_name = jobs.first().map(|(_, n)| n.clone()).unwrap_or_default();
                                             for (mid, name) in jobs {
-                                                let dest_path = dir.join(&name);
+                                                let safe_name = Self::sanitize_filename(&name);
+                                                let dest_path = dir.join(safe_name);
                                                 self.telegram_worker.send(TelegramCommand::DownloadFile {
                                                     message_id: mid,
                                                     dest_path,
@@ -2983,11 +2984,29 @@ impl NuvaDriveApp {
         }
     }
 
+    fn sanitize_filename(name: &str) -> String {
+        let base = Path::new(name)
+            .file_name()
+            .and_then(|s| s.to_str())
+            .unwrap_or("download");
+        let cleaned: String = base
+            .chars()
+            .filter(|c| !matches!(c, '<' | '>' | ':' | '"' | '/' | '\\' | '|' | '?' | '*' | '\0') && !c.is_control())
+            .collect();
+        let trimmed = cleaned.trim().trim_matches('.');
+        if trimmed.is_empty() {
+            "download".to_string()
+        } else {
+            trimmed.to_string()
+        }
+    }
+
     fn open_path_externally(path: &Path) {
         #[cfg(target_os = "windows")]
         {
-            let _ = std::process::Command::new("cmd")
-                .args(["/C", "start", "", &path.to_string_lossy()])
+            // Invoke explorer directly without cmd.exe to prevent shell command injection (S21).
+            let _ = std::process::Command::new("explorer")
+                .arg(path)
                 .spawn();
         }
         #[cfg(target_os = "macos")]
@@ -3250,13 +3269,14 @@ impl NuvaDriveApp {
             self.set_toast(ctx, "Connect to Telegram first to download files.");
             return;
         }
-        // Use the configured default download folder directly with no popup dialog
+        // Use the configured default download folder directly with sanitized filename (S21b)
+        let safe_name = Self::sanitize_filename(&file.name);
         let configured_dir = std::path::PathBuf::from(self.setting_download_dir.trim());
         let dest_path = if !self.setting_download_dir.trim().is_empty() && configured_dir.is_dir() {
-            Some(configured_dir.join(&file.name))
+            Some(configured_dir.join(&safe_name))
         } else {
             rfd::FileDialog::new()
-                .set_file_name(&file.name)
+                .set_file_name(&safe_name)
                 .save_file()
         };
         if let Some(dest_path) = dest_path {

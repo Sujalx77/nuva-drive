@@ -1,4 +1,6 @@
+use std::collections::hash_map::RandomState;
 use std::collections::HashMap;
+use std::hash::{BuildHasher, Hasher};
 use std::io::SeekFrom;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
@@ -6,12 +8,38 @@ use tokio::io::{AsyncReadExt, AsyncSeekExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
 
 /// Lightweight loopback HTTP/1.1 Range-request streaming server.
-/// Allows video/audio files to stream directly with seeking (`206 Partial Content`)
-/// without extra web-framework dependencies.
+/// Requires a random per-session token (`/stream/{token}/{id}`) so other
+/// local programs cannot guess sequential file IDs (S11).
 #[derive(Clone)]
 pub struct StreamServer {
     port: u16,
+    token: String,
     files: Arc<Mutex<HashMap<String, PathBuf>>>,
+}
+
+fn generate_session_token() -> String {
+    let mut h1 = RandomState::new().build_hasher();
+    let mut h2 = RandomState::new().build_hasher();
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    h1.write_u128(nanos);
+    h1.write_u32(std::process::id());
+    h2.write_u128(nanos.rotate_left(37));
+    h2.write_usize(&h1 as *const _ as usize);
+    format!("{:016x}{:016x}", h1.finish(), h2.finish())
+}
+
+fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
+    if a.len() != b.len() {
+        return false;
+    }
+    let mut diff = 0u8;
+    for (x, y) in a.iter().zip(b.iter()) {
+        diff |= x ^ y;
+    }
+    diff == 0
 }
 
 impl StreamServer {
@@ -19,6 +47,8 @@ impl StreamServer {
         let std_listener = std::net::TcpListener::bind("127.0.0.1:0").ok()?;
         std_listener.set_nonblocking(true).ok()?;
         let port = std_listener.local_addr().ok()?.port();
+        let token = generate_session_token();
+        let token_clone = token.clone();
         let files: Arc<Mutex<HashMap<String, PathBuf>>> = Arc::new(Mutex::new(HashMap::new()));
         let files_clone = Arc::clone(&files);
 
@@ -42,15 +72,16 @@ impl StreamServer {
                             continue;
                         };
                         let map = Arc::clone(&files_clone);
+                        let tok = token_clone.clone();
                         tokio::spawn(async move {
-                            let _ = handle_connection(stream, map).await;
+                            let _ = handle_connection(stream, map, tok).await;
                         });
                     }
                 });
             })
             .ok()?;
 
-        Some(Self { port, files })
+        Some(Self { port, token, files })
     }
 
     pub fn register_file(&self, id: usize, path: PathBuf) -> String {
@@ -58,13 +89,14 @@ impl StreamServer {
         if let Ok(mut guard) = self.files.lock() {
             guard.insert(key.clone(), path);
         }
-        format!("http://127.0.0.1:{}/stream/{key}", self.port)
+        format!("http://127.0.0.1:{}/stream/{}/{key}", self.port, self.token)
     }
 }
 
 async fn handle_connection(
     mut stream: TcpStream,
     files: Arc<Mutex<HashMap<String, PathBuf>>>,
+    expected_token: String,
 ) -> std::io::Result<()> {
     let mut buf = [0u8; 4096];
     let n = stream.read(&mut buf).await?;
@@ -84,11 +116,21 @@ async fn handle_connection(
         return Ok(());
     }
 
-    let Some(id) = path.strip_prefix("/stream/") else {
+    let Some(rest) = path.strip_prefix("/stream/") else {
         let resp = "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
         stream.write_all(resp.as_bytes()).await?;
         return Ok(());
     };
+    let Some((provided_token, id)) = rest.split_once('/') else {
+        let resp = "HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
+        stream.write_all(resp.as_bytes()).await?;
+        return Ok(());
+    };
+    if !constant_time_eq(provided_token.as_bytes(), expected_token.as_bytes()) {
+        let resp = "HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
+        stream.write_all(resp.as_bytes()).await?;
+        return Ok(());
+    }
 
     let file_path = files
         .lock()
