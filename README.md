@@ -31,6 +31,6 @@ On Windows with spaces in the user directory, [rust-toolchain.toml](rust-toolcha
 - [x] Pure Rust top-nav dark UI (`Nuva Drive`) + native window frame
 - [x] Drag-and-drop, universal file preview, 60fps animations
 - [x] `StorageProvider` multi-cloud abstraction & local Telegram API config persistence
-- [ ] Live Telegram MTProto auth/sync & channel-backed folders (`grammers`)
-- [ ] Local HTTP Range media streaming proxy
+- [x] Background Telegram MTProto login & folder sync worker (`grammers`)
+- [x] Local HTTP/1.1 Range media streaming proxy (`tokio`)
 - [ ] Phase 2: Google Drive OAuth 2.0 + Drive API v3 provider

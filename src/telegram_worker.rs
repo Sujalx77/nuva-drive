@@ -1,0 +1,217 @@
+use crate::persistence;
+use grammers_client::types::{LoginToken, PasswordToken};
+use grammers_client::{Client, SignInError};
+use grammers_mtsender::SenderPool;
+use grammers_session::storages::SqliteSession;
+use std::sync::mpsc::{self, Receiver, Sender};
+use std::sync::Arc;
+use tokio::sync::oneshot;
+
+#[derive(Debug, Clone)]
+pub struct RemoteFolder {
+    pub name: String,
+    pub item_count: usize,
+}
+
+#[derive(Debug, Clone)]
+pub enum TelegramCommand {
+    Connect {
+        api_id: i32,
+        api_hash: String,
+        phone: String,
+    },
+    SubmitCode(String),
+    SubmitPassword(String),
+    SyncFolders,
+    Disconnect,
+}
+
+#[derive(Debug, Clone)]
+pub enum TelegramEvent {
+    Connecting,
+    CodeSent { phone: String },
+    PasswordRequired,
+    Connected { user_label: String },
+    Synced { folders: Vec<RemoteFolder> },
+    Disconnected,
+    Error(String),
+}
+
+pub struct TelegramWorker {
+    tx: Sender<TelegramCommand>,
+    pub rx: Receiver<TelegramEvent>,
+}
+
+impl TelegramWorker {
+    pub fn spawn() -> Self {
+        let (cmd_tx, cmd_rx) = mpsc::channel::<TelegramCommand>();
+        let (evt_tx, evt_rx) = mpsc::channel::<TelegramEvent>();
+
+        std::thread::Builder::new()
+            .name("nuva-telegram-worker".to_string())
+            .spawn(move || {
+                let Ok(rt) = tokio::runtime::Builder::new_multi_thread()
+                    .worker_threads(2)
+                    .enable_io()
+                    .enable_time()
+                    .build()
+                else {
+                    let _ = evt_tx.send(TelegramEvent::Error("Failed to start async runtime".into()));
+                    return;
+                };
+
+                rt.block_on(async move {
+                    let mut client: Option<Client> = None;
+                    let mut login_token: Option<LoginToken> = None;
+                    let mut password_token: Option<PasswordToken> = None;
+                    let mut runner_stop: Option<oneshot::Sender<()>> = None;
+
+                    while let Ok(cmd) = cmd_rx.recv() {
+                        match cmd {
+                            TelegramCommand::Connect { api_id, api_hash, phone } => {
+                                let _ = evt_tx.send(TelegramEvent::Connecting);
+                                if let Some(stop) = runner_stop.take() {
+                                    let _ = stop.send(());
+                                }
+                                let dir = persistence::config_dir();
+                                if let Err(e) = std::fs::create_dir_all(&dir) {
+                                    let _ = evt_tx.send(TelegramEvent::Error(format!("Config dir error: {e}")));
+                                    continue;
+                                }
+                                let session_path = dir.join("telegram.session");
+                                let session = match SqliteSession::open(&session_path) {
+                                    Ok(s) => Arc::new(s),
+                                    Err(e) => {
+                                        let _ = evt_tx.send(TelegramEvent::Error(format!("Session error: {e}")));
+                                        continue;
+                                    }
+                                };
+                                let pool = SenderPool::new(session, api_id);
+                                let tg = Client::new(&pool);
+                                let SenderPool { runner, .. } = pool;
+                                let (stop_tx, stop_rx) = oneshot::channel::<()>();
+                                tokio::spawn(async move {
+                                    tokio::select! {
+                                        _ = runner.run() => {}
+                                        _ = stop_rx => {}
+                                    }
+                                });
+                                runner_stop = Some(stop_tx);
+
+                                match tg.is_authorized().await {
+                                    Ok(true) => {
+                                        let label = tg
+                                            .get_me()
+                                            .await
+                                            .ok()
+                                            .and_then(|u| u.username().map(|s| format!("@{s}")).or_else(|| Some(u.first_name().unwrap_or("Telegram").to_string())))
+                                            .unwrap_or_else(|| "Telegram Account".to_string());
+                                        client = Some(tg);
+                                        let _ = evt_tx.send(TelegramEvent::Connected { user_label: label });
+                                    }
+                                    Ok(false) => {
+                                        let phone = phone.trim().to_string();
+                                        if phone.is_empty() {
+                                            client = Some(tg);
+                                            let _ = evt_tx.send(TelegramEvent::Error("Enter your phone number (with country code, e.g. +1...) to sign in.".into()));
+                                            continue;
+                                        }
+                                        match tg.request_login_code(&phone, api_hash.trim()).await {
+                                            Ok(tok) => {
+                                                login_token = Some(tok);
+                                                client = Some(tg);
+                                                let _ = evt_tx.send(TelegramEvent::CodeSent { phone });
+                                            }
+                                            Err(e) => {
+                                                client = Some(tg);
+                                                let _ = evt_tx.send(TelegramEvent::Error(format!("Login code request failed: {e}")));
+                                            }
+                                        }
+                                    }
+                                    Err(e) => {
+                                        let _ = evt_tx.send(TelegramEvent::Error(format!("Connection failed: {e}")));
+                                    }
+                                }
+                            }
+                            TelegramCommand::SubmitCode(code) => {
+                                let (Some(tg), Some(tok)) = (client.as_ref(), login_token.take()) else {
+                                    let _ = evt_tx.send(TelegramEvent::Error("Start connection first before entering the code.".into()));
+                                    continue;
+                                };
+                                match tg.sign_in(&tok, code.trim()).await {
+                                    Ok(user) => {
+                                        let label = user
+                                            .username()
+                                            .map(|s| format!("@{s}"))
+                                            .unwrap_or_else(|| user.first_name().unwrap_or("Telegram").to_string());
+                                        let _ = evt_tx.send(TelegramEvent::Connected { user_label: label });
+                                    }
+                                    Err(SignInError::PasswordRequired(pw_tok)) => {
+                                        password_token = Some(pw_tok);
+                                        let _ = evt_tx.send(TelegramEvent::PasswordRequired);
+                                    }
+                                    Err(e) => {
+                                        login_token = Some(tok);
+                                        let _ = evt_tx.send(TelegramEvent::Error(format!("Sign-in failed: {e}")));
+                                    }
+                                }
+                            }
+                            TelegramCommand::SubmitPassword(password) => {
+                                let (Some(tg), Some(tok)) = (client.as_ref(), password_token.take()) else {
+                                    let _ = evt_tx.send(TelegramEvent::Error("No 2FA password prompt is active.".into()));
+                                    continue;
+                                };
+                                match tg.check_password(tok, password.trim()).await {
+                                    Ok(user) => {
+                                        let label = user
+                                            .username()
+                                            .map(|s| format!("@{s}"))
+                                            .unwrap_or_else(|| user.first_name().unwrap_or("Telegram").to_string());
+                                        let _ = evt_tx.send(TelegramEvent::Connected { user_label: label });
+                                    }
+                                    Err(e) => {
+                                        let _ = evt_tx.send(TelegramEvent::Error(format!("2FA verification failed: {e}")));
+                                    }
+                                }
+                            }
+                            TelegramCommand::SyncFolders => {
+                                let Some(tg) = client.as_ref() else {
+                                    let _ = evt_tx.send(TelegramEvent::Error("Connect to Telegram first.".into()));
+                                    continue;
+                                };
+                                let mut folders = Vec::new();
+                                let mut dialogs = tg.iter_dialogs();
+                                while let Ok(Some(dialog)) = dialogs.next().await {
+                                    let name = dialog.peer().name().unwrap_or("Channel").to_string();
+                                    folders.push(RemoteFolder {
+                                        name,
+                                        item_count: 0,
+                                    });
+                                    if folders.len() >= 30 {
+                                        break;
+                                    }
+                                }
+                                let _ = evt_tx.send(TelegramEvent::Synced { folders });
+                            }
+                            TelegramCommand::Disconnect => {
+                                if let Some(stop) = runner_stop.take() {
+                                    let _ = stop.send(());
+                                }
+                                client = None;
+                                login_token = None;
+                                password_token = None;
+                                let _ = evt_tx.send(TelegramEvent::Disconnected);
+                            }
+                        }
+                    }
+                });
+            })
+            .expect("spawn telegram worker");
+
+        Self { tx: cmd_tx, rx: evt_rx }
+    }
+
+    pub fn send(&self, cmd: TelegramCommand) {
+        let _ = self.tx.send(cmd);
+    }
+}

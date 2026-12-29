@@ -3,6 +3,8 @@ use crate::model::{format_bytes, FileEntry, FolderItem, NavView, SortOrder, View
 use crate::motion;
 use crate::persistence;
 use crate::providers::{ProviderRegistry, ProviderStatus};
+use crate::stream_server::StreamServer;
+use crate::telegram_worker::{TelegramCommand, TelegramEvent, TelegramWorker};
 use crate::theme::{apply_theme, Palette};
 use crate::thumbnails::{make_sample_texture, SampleArt};
 use eframe::egui::{
@@ -49,6 +51,13 @@ pub struct NuvaDriveApp {
 
     // Multi-cloud provider registry & local Telegram API config
     providers: ProviderRegistry,
+    telegram_worker: TelegramWorker,
+    telegram_status_note: String,
+    telegram_code_input: String,
+    telegram_password_input: String,
+    telegram_awaiting_code: bool,
+    telegram_awaiting_password: bool,
+    stream_server: Option<StreamServer>,
 
     // Status toast & drag state
     toast: Option<(String, f64)>,
@@ -187,6 +196,13 @@ impl NuvaDriveApp {
             show_get_started: false,
             base_used_bytes: 116_600_000, // Brings initial total to ~157.4 MB
             providers: ProviderRegistry::new(persistence::load_telegram_config()),
+            telegram_worker: TelegramWorker::spawn(),
+            telegram_status_note: String::new(),
+            telegram_code_input: String::new(),
+            telegram_password_input: String::new(),
+            telegram_awaiting_code: false,
+            telegram_awaiting_password: false,
+            stream_server: StreamServer::start(),
             toast: None,
             is_dragging_files: false,
             anim_start: 0.0,
@@ -1524,25 +1540,28 @@ impl NuvaDriveApp {
                 });
         }
 
-        // Account & Telegram API Configuration Modal
+        // Account & Live Telegram MTProto Configuration Modal
         if self.show_account_modal {
             let mut save_msg: Option<String> = None;
             egui::Window::new("Nuva Drive Account")
                 .collapsible(false)
                 .resizable(false)
                 .anchor(Align2::CENTER_CENTER, Vec2::ZERO)
-                .fixed_size(Vec2::new(400.0, 290.0))
+                .fixed_size(Vec2::new(420.0, 355.0))
                 .show(ctx, |ui| {
                     let status = if self.providers.telegram.connected {
                         ("Connected", p.success)
                     } else if self.providers.telegram.config.is_complete() {
-                        ("Keys saved locally — ready for MTProto login", p.accent_text)
+                        ("Keys saved — click Connect to sign in", p.accent_text)
                     } else {
                         ("Not configured yet", p.text_muted)
                     };
-                    ui.label(RichText::new("Telegram Cloud (Official API)").strong().color(p.text_primary));
+                    ui.label(RichText::new("Telegram Cloud (Official MTProto API)").strong().color(p.text_primary));
                     ui.label(RichText::new(format!("Status: {}", status.0)).size(11.5).color(status.1));
-                    ui.add_space(8.0);
+                    if !self.telegram_status_note.is_empty() {
+                        ui.label(RichText::new(&self.telegram_status_note).size(11.0).color(p.text_secondary));
+                    }
+                    ui.add_space(6.0);
 
                     ui.label(RichText::new("API ID (from my.telegram.org)").size(11.0).color(p.text_secondary));
                     ui.add(TextEdit::singleline(&mut self.providers.telegram.config.api_id).hint_text("e.g. 12345678").desired_width(f32::INFINITY));
@@ -1552,32 +1571,74 @@ impl NuvaDriveApp {
                     ui.add(TextEdit::singleline(&mut self.providers.telegram.config.api_hash).password(true).hint_text("32-character hex hash").desired_width(f32::INFINITY));
                     ui.add_space(4.0);
 
-                    ui.label(RichText::new("Phone Number (optional)").size(11.0).color(p.text_secondary));
+                    ui.label(RichText::new("Phone Number (with country code)").size(11.0).color(p.text_secondary));
                     ui.add(TextEdit::singleline(&mut self.providers.telegram.config.phone).hint_text("+1234567890").desired_width(f32::INFINITY));
-                    ui.add_space(6.0);
 
+                    if self.telegram_awaiting_code {
+                        ui.add_space(6.0);
+                        ui.horizontal(|ui| {
+                            ui.add(TextEdit::singleline(&mut self.telegram_code_input).hint_text("Enter login code").desired_width(180.0));
+                            if ui.button("Verify Code").clicked() {
+                                self.telegram_worker.send(TelegramCommand::SubmitCode(self.telegram_code_input.clone()));
+                            }
+                        });
+                    }
+                    if self.telegram_awaiting_password {
+                        ui.add_space(6.0);
+                        ui.horizontal(|ui| {
+                            ui.add(TextEdit::singleline(&mut self.telegram_password_input).password(true).hint_text("2FA password").desired_width(180.0));
+                            if ui.button("Unlock").clicked() {
+                                self.telegram_worker.send(TelegramCommand::SubmitPassword(self.telegram_password_input.clone()));
+                            }
+                        });
+                    }
+
+                    ui.add_space(6.0);
                     ui.label(
-                        RichText::new(format!("Stored locally at: {}", persistence::config_file_path().display()))
+                        RichText::new(format!("Stored locally: {}", persistence::config_file_path().display()))
                             .size(10.0)
                             .color(p.text_muted),
                     );
-                    ui.add_space(8.0);
+                    ui.add_space(6.0);
                     ui.separator();
-                    ui.label(RichText::new("Phase 2: Google Drive OAuth 2.0 adapter ready.").size(11.0).color(p.text_secondary));
+                    ui.horizontal(|ui| {
+                        ui.label(RichText::new("Phase 2: Google Drive OAuth 2.0 ready.").size(11.0).color(p.text_secondary));
+                        if self.stream_server.is_some() {
+                            ui.label(RichText::new("·  Stream proxy ON").size(10.5).color(p.success));
+                        }
+                    });
                     ui.add_space(10.0);
 
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                         if ui.button("Close").clicked() {
                             self.show_account_modal = false;
                         }
-                        if ui.button("Save Keys Locally").clicked() {
+                        if self.providers.telegram.connected {
+                            if ui.button("Disconnect").clicked() {
+                                self.telegram_worker.send(TelegramCommand::Disconnect);
+                            }
+                            if ui.button("Sync Folders").clicked() {
+                                self.telegram_worker.send(TelegramCommand::SyncFolders);
+                            }
+                        } else if ui.button("Connect").clicked() {
+                            match self.providers.telegram.config.api_id.trim().parse::<i32>() {
+                                Ok(api_id) => {
+                                    let _ = persistence::save_telegram_config(&self.providers.telegram.config);
+                                    self.telegram_worker.send(TelegramCommand::Connect {
+                                        api_id,
+                                        api_hash: self.providers.telegram.config.api_hash.clone(),
+                                        phone: self.providers.telegram.config.phone.clone(),
+                                    });
+                                }
+                                Err(_) => {
+                                    save_msg = Some("Enter a valid numeric API ID first".to_string());
+                                }
+                            }
+                        }
+                        if ui.button("Save Keys").clicked() {
                             match persistence::save_telegram_config(&self.providers.telegram.config) {
-                                Ok(_) => {
-                                    save_msg = Some("Saved Telegram API credentials locally".to_string());
-                                }
-                                Err(e) => {
-                                    save_msg = Some(format!("Save error: {e}"));
-                                }
+                                Ok(_) => save_msg = Some("Saved Telegram API credentials locally".to_string()),
+                                Err(e) => save_msg = Some(format!("Save error: {e}")),
                             }
                         }
                     });
@@ -1768,6 +1829,14 @@ impl NuvaDriveApp {
                                             }
                                             ui.add_space(16.0);
                                             if file.local_path.is_some() {
+                                                if ui.button("Stream via Local HTTP Range Proxy").clicked() {
+                                                    if let (Some(srv), Some(path)) = (&self.stream_server, &file.local_path) {
+                                                        let url = srv.register_file(file.id, path.clone());
+                                                        Self::open_path_externally(Path::new(&url));
+                                                    } else {
+                                                        open_external = true;
+                                                    }
+                                                }
                                                 if ui.button("Open in System Media Player").clicked() {
                                                     open_external = true;
                                                 }
@@ -1883,6 +1952,64 @@ impl NuvaDriveApp {
         }
     }
 
+    fn poll_telegram_events(&mut self, ctx: &egui::Context) {
+        while let Ok(evt) = self.telegram_worker.rx.try_recv() {
+            match evt {
+                TelegramEvent::Connecting => {
+                    self.telegram_status_note = "Connecting to Telegram MTProto…".to_string();
+                }
+                TelegramEvent::CodeSent { phone } => {
+                    self.telegram_awaiting_code = true;
+                    self.telegram_awaiting_password = false;
+                    self.telegram_status_note = format!("Login code sent to {phone}");
+                    self.set_toast(ctx, "Telegram login code sent");
+                }
+                TelegramEvent::PasswordRequired => {
+                    self.telegram_awaiting_code = false;
+                    self.telegram_awaiting_password = true;
+                    self.telegram_status_note = "2FA password required".to_string();
+                }
+                TelegramEvent::Connected { user_label } => {
+                    self.providers.telegram.connected = true;
+                    self.telegram_awaiting_code = false;
+                    self.telegram_awaiting_password = false;
+                    self.telegram_status_note = format!("Signed in as {user_label}");
+                    self.set_toast(ctx, format!("Connected to Telegram as {user_label}"));
+                    self.telegram_worker.send(TelegramCommand::SyncFolders);
+                }
+                TelegramEvent::Synced { folders } => {
+                    let mut added = 0usize;
+                    for rf in folders {
+                        if !self.folders.iter().any(|f| f.name == rf.name) {
+                            let id = self.next_folder_id;
+                            self.next_folder_id += 1;
+                            self.folders.push(FolderItem {
+                                id,
+                                name: rf.name,
+                                display_count_hint: rf.item_count,
+                                display_size_hint: 0,
+                                shared: false,
+                            });
+                            added += 1;
+                        }
+                    }
+                    self.set_toast(ctx, format!("Synced {added} new Telegram folder(s)"));
+                }
+                TelegramEvent::Disconnected => {
+                    self.providers.telegram.connected = false;
+                    self.telegram_awaiting_code = false;
+                    self.telegram_awaiting_password = false;
+                    self.telegram_status_note = "Disconnected".to_string();
+                    self.set_toast(ctx, "Disconnected from Telegram");
+                }
+                TelegramEvent::Error(msg) => {
+                    self.telegram_status_note = msg.clone();
+                    self.set_toast(ctx, msg);
+                }
+            }
+        }
+    }
+
     fn draw_toast(&mut self, ctx: &egui::Context) {
         let now = ctx.input(|i| i.time);
         if let Some((msg, until)) = &self.toast {
@@ -1934,6 +2061,7 @@ impl eframe::App for NuvaDriveApp {
             self.anim_sig = sig;
             self.anim_start = now;
         }
+        self.poll_telegram_events(ctx);
         self.handle_dropped_files(ctx);
         self.draw_main_area(ctx);
         self.draw_modals(ctx);

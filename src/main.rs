@@ -4,6 +4,8 @@ mod model;
 mod motion;
 mod persistence;
 mod providers;
+mod stream_server;
+mod telegram_worker;
 mod theme;
 mod thumbnails;
 

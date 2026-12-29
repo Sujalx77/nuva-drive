@@ -2,13 +2,17 @@
 name = "telegram-drive-rs"
 version = "0.1.0"
 edition = "2021"
-description = "Pure Rust desktop UI recreating Telegram Drive with eframe/egui"
+description = "Nuva Drive - Pure Rust OLED dark desktop cloud storage app (Telegram MTProto + Google Drive Phase 2)"
 
 [dependencies]
 eframe = "0.31"
 egui = "0.31"
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "webp"] }
 rfd = "0.15"
+tokio = { version = "1", features = ["rt-multi-thread", "sync", "net", "io-util", "fs", "time"] }
+grammers-client = { git = "https://github.com/Lonami/grammers", rev = "d07f96f" }
+grammers-mtsender = { git = "https://github.com/Lonami/grammers", rev = "d07f96f" }
+grammers-session = { git = "https://github.com/Lonami/grammers", rev = "d07f96f" }
 
 [profile.release]
 opt-level = 3

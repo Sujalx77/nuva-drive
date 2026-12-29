@@ -29,6 +29,7 @@ impl ProviderStatus {
 }
 
 #[derive(Debug, Clone)]
+#[allow(dead_code)]
 pub struct ProviderCapabilities {
     pub unlimited_storage: bool,
     pub folders_as_channels: bool,
@@ -37,6 +38,7 @@ pub struct ProviderCapabilities {
 }
 
 #[derive(Debug, Clone)]
+#[allow(dead_code)]
 pub struct ProviderEntry {
     pub kind: ProviderKind,
     pub display_name: &'static str,
