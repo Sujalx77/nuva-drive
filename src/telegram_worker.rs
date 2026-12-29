@@ -40,6 +40,11 @@ pub enum TelegramCommand {
         path: PathBuf,
         display_name: String,
     },
+    DownloadFile {
+        message_id: i32,
+        dest_path: PathBuf,
+        display_name: String,
+    },
     Disconnect,
 }
 
@@ -57,6 +62,14 @@ pub enum TelegramEvent {
     FileUploaded {
         file: RemoteFile,
         local_path: PathBuf,
+    },
+    Downloading {
+        name: String,
+    },
+    FileDownloaded {
+        message_id: i32,
+        name: String,
+        dest_path: PathBuf,
     },
     Disconnected,
     Error(String),
@@ -279,6 +292,49 @@ impl TelegramWorker {
                                     }
                                     Err(e) => {
                                         let _ = evt_tx.send(TelegramEvent::Error(format!("Send to Saved Messages failed: {e}")));
+                                    }
+                                }
+                            }
+                            TelegramCommand::DownloadFile {
+                                message_id,
+                                dest_path,
+                                display_name,
+                            } => {
+                                let Some(tg) = client.as_ref() else {
+                                    let _ = evt_tx.send(TelegramEvent::Error("Connect to Telegram first to download files.".into()));
+                                    continue;
+                                };
+                                let _ = evt_tx.send(TelegramEvent::Downloading {
+                                    name: display_name.clone(),
+                                });
+                                let saved_peer = PeerRef {
+                                    id: PeerId::self_user(),
+                                    auth: PeerAuth::default(),
+                                };
+                                let rows = match tg.get_messages_by_id(saved_peer, &[message_id]).await {
+                                    Ok(r) => r,
+                                    Err(e) => {
+                                        let _ = evt_tx.send(TelegramEvent::Error(format!("Failed to locate '{display_name}' on Telegram: {e}")));
+                                        continue;
+                                    }
+                                };
+                                let Some(Some(msg)) = rows.first() else {
+                                    let _ = evt_tx.send(TelegramEvent::Error(format!("'{display_name}' was not found in Saved Messages.")));
+                                    continue;
+                                };
+                                match msg.download_media(&dest_path).await {
+                                    Ok(true) => {
+                                        let _ = evt_tx.send(TelegramEvent::FileDownloaded {
+                                            message_id,
+                                            name: display_name,
+                                            dest_path,
+                                        });
+                                    }
+                                    Ok(false) => {
+                                        let _ = evt_tx.send(TelegramEvent::Error(format!("'{display_name}' has no downloadable media.")));
+                                    }
+                                    Err(e) => {
+                                        let _ = evt_tx.send(TelegramEvent::Error(format!("Download failed for '{display_name}': {e}")));
                                     }
                                 }
                             }

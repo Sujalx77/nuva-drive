@@ -959,6 +959,7 @@ impl NuvaDriveApp {
                         let mut toggle_star = None;
                         let mut trash_id = None;
                         let mut restore_id = None;
+                        let mut download_id = None;
 
                         if visible.is_empty() {
                             ui.add_space(22.0);
@@ -1189,6 +1190,10 @@ impl NuvaDriveApp {
                                                 clicked_preview = Some(file.id);
                                                 ui.close_menu();
                                             }
+                                            if file.telegram_message_id.is_some() && ui.button("Download to…").clicked() {
+                                                download_id = Some(file.id);
+                                                ui.close_menu();
+                                            }
                                             if ui.button(if file.starred { "Unstar" } else { "Star" }).clicked() {
                                                 toggle_star = Some(file.id);
                                                 ui.close_menu();
@@ -1238,6 +1243,11 @@ impl NuvaDriveApp {
                                 f.trashed = false;
                             }
                             self.set_toast(ctx, "Restored file");
+                        }
+                        if let Some(id) = download_id {
+                            if let Some(file) = self.files.iter().find(|f| f.id == id).cloned() {
+                                self.prompt_download_file(ctx, &file);
+                            }
                         }
 
                         // Bottom Dashed Dropzone Card (matches reference image)
@@ -1769,6 +1779,7 @@ impl NuvaDriveApp {
                 let mut toggle_star_now = false;
                 let mut open_external = false;
                 let mut reveal_in_folder = false;
+                let mut download_now = false;
 
                 egui::Window::new(format!("{}   ·   {}", file.name, file.ext_badge))
                     .id(Id::new("universal_preview_modal"))
@@ -1916,6 +1927,11 @@ impl NuvaDriveApp {
                                     .color(p.text_muted),
                             );
                             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                if file.telegram_message_id.is_some() {
+                                    if ui.button("Download to…").clicked() {
+                                        download_now = true;
+                                    }
+                                }
                                 if file.local_path.is_some() {
                                     if ui.button("Open Externally").clicked() {
                                         open_external = true;
@@ -1942,6 +1958,9 @@ impl NuvaDriveApp {
                     if let Some(path) = &file.local_path {
                         Self::reveal_path_in_folder(path);
                     }
+                }
+                if download_now {
+                    self.prompt_download_file(ctx, &file);
                 }
                 if let Some(nid) = next_id {
                     self.preview_file_id = Some(nid);
@@ -2079,6 +2098,19 @@ impl NuvaDriveApp {
                     }
                     self.set_toast(ctx, format!("Saved '{}' to Telegram Cloud!", file.name));
                 }
+                TelegramEvent::Downloading { name } => {
+                    self.set_toast(ctx, format!("Downloading '{name}' from Telegram Cloud…"));
+                }
+                TelegramEvent::FileDownloaded { message_id, name, dest_path } => {
+                    let thumb = Self::load_thumbnail(ctx, &dest_path);
+                    if let Some(existing) = self.files.iter_mut().find(|f| f.telegram_message_id == Some(message_id)) {
+                        existing.local_path = Some(dest_path.clone());
+                        if existing.texture.is_none() {
+                            existing.texture = thumb;
+                        }
+                    }
+                    self.set_toast(ctx, format!("Downloaded '{name}' to {}", dest_path.display()));
+                }
                 TelegramEvent::Disconnected => {
                     self.telegram_is_connecting = false;
                     self.providers.telegram.connected = false;
@@ -2093,6 +2125,27 @@ impl NuvaDriveApp {
                     self.set_toast(ctx, msg);
                 }
             }
+        }
+    }
+
+    fn prompt_download_file(&mut self, ctx: &egui::Context, file: &FileEntry) {
+        let Some(message_id) = file.telegram_message_id else {
+            self.set_toast(ctx, "This file is not uploaded to Telegram Cloud yet.");
+            return;
+        };
+        if !self.providers.telegram.connected {
+            self.set_toast(ctx, "Connect to Telegram first to download files.");
+            return;
+        }
+        if let Some(dest_path) = rfd::FileDialog::new()
+            .set_file_name(&file.name)
+            .save_file()
+        {
+            self.telegram_worker.send(TelegramCommand::DownloadFile {
+                message_id,
+                dest_path,
+                display_name: file.name.clone(),
+            });
         }
     }
 
