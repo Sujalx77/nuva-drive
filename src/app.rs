@@ -221,7 +221,7 @@ impl NuvaDriveApp {
         }
         let bytes = std::fs::read(path).ok()?;
         let dyn_img = image::load_from_memory(&bytes).ok()?;
-        let thumb = dyn_img.thumbnail(480, 300).to_rgba8();
+        let thumb = dyn_img.thumbnail(1024, 768).to_rgba8();
         let size = [thumb.width() as usize, thumb.height() as usize];
         let color_image = ColorImage::from_rgba_unmultiplied(size, thumb.as_raw());
         Some(ctx.load_texture(
@@ -2498,6 +2498,8 @@ impl NuvaDriveApp {
                 let mut reveal_in_folder = false;
                 let mut download_now = false;
 
+                let win_w = (screen.width() * 0.78).clamp(640.0, 960.0);
+                let win_h = (win_w * 0.56).clamp(360.0, (screen.height() * 0.72).max(360.0));
                 egui::Window::new(format!("{}   ·   {}", file.name, file.ext_badge))
                     .id(Id::new("universal_preview_modal"))
                     .collapsible(false)
@@ -2507,8 +2509,7 @@ impl NuvaDriveApp {
                         Align2::CENTER_CENTER,
                         Vec2::new(0.0, (1.0 - open_t) * 18.0),
                     )
-                    .default_size(Vec2::new(820.0, 540.0))
-                    .min_size(Vec2::new(520.0, 360.0))
+                    .fixed_size(Vec2::new(win_w, win_h))
                     .show(ctx, |ui| {
                         // Top preview toolbar
                         ui.horizontal(|ui| {
@@ -2554,19 +2555,33 @@ impl NuvaDriveApp {
                             .show(ui, |ui| {
                                 ui.set_min_height(content_h);
                                 if let Some(tex) = &file.texture {
-                                    ScrollArea::both().max_height(content_h - 16.0).show(ui, |ui| {
-                                        let base = Vec2::new(
-                                            (ui.available_width() - 8.0).max(120.0),
-                                            (content_h - 24.0).max(120.0),
-                                        );
-                                        let max_size = base * self.preview_zoom;
-                                        ui.centered_and_justified(|ui| {
+                                    // Ctrl + Scroll wheel zoom support
+                                    let wheel = ctx.input(|i| if i.modifiers.ctrl { i.smooth_scroll_delta.y } else { 0.0 });
+                                    if wheel.abs() > 0.5 {
+                                        self.preview_zoom = (self.preview_zoom + wheel * 0.004).clamp(0.5, 3.0);
+                                    }
+                                    let tex_size = tex.size_vec2();
+                                    let avail_w = (ui.available_width() - 8.0).max(160.0);
+                                    let avail_h = (content_h - 20.0).max(140.0);
+                                    let scale = (avail_w / tex_size.x.max(1.0)).min(avail_h / tex_size.y.max(1.0));
+                                    let target_size = tex_size * scale * self.preview_zoom;
+
+                                    ScrollArea::both().max_height(content_h - 12.0).show(ui, |ui| {
+                                        if self.preview_zoom <= 1.01 {
+                                            ui.centered_and_justified(|ui| {
+                                                ui.add(
+                                                    egui::Image::new(tex)
+                                                        .fit_to_exact_size(target_size)
+                                                        .corner_radius(CornerRadius::same(6)),
+                                                );
+                                            });
+                                        } else {
                                             ui.add(
                                                 egui::Image::new(tex)
-                                                    .max_size(max_size)
+                                                    .fit_to_exact_size(target_size)
                                                     .corner_radius(CornerRadius::same(6)),
                                             );
-                                        });
+                                        }
                                     });
                                 } else if file.is_text() {
                                     let text = self
