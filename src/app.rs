@@ -20,6 +20,7 @@ pub struct NuvaDriveApp {
     folders: Vec<FolderItem>,
     files: Vec<FileEntry>,
     notes: Vec<SavedNote>,
+    new_note_input: String,
     active_nav: NavView,
     next_folder_id: usize,
     next_file_id: usize,
@@ -120,6 +121,7 @@ impl NuvaDriveApp {
             folders,
             files,
             notes: Vec::new(),
+            new_note_input: String::new(),
             active_nav: NavView::MyStorage,
             search_query: String::new(),
             focus_search: false,
@@ -1345,6 +1347,57 @@ impl NuvaDriveApp {
                         let mut download_id = None;
 
                         if self.active_nav == NavView::Notes {
+                            // Quick paste / add note composer (sends straight to Telegram Saved Messages)
+                            ui.horizontal(|ui| {
+                                ui.add_space(pad);
+                                let card_w = (area.width() - pad * 2.0).max(260.0);
+                                egui::Frame::NONE
+                                    .fill(p.card_bg)
+                                    .stroke(Stroke::new(1.0, p.border_card))
+                                    .corner_radius(CornerRadius::same(10))
+                                    .inner_margin(Margin::symmetric(14, 12))
+                                    .show(ui, |ui| {
+                                        let inner_w = (card_w - 28.0).max(200.0);
+                                        ui.set_width(inner_w);
+                                        ui.vertical(|ui| {
+                                            ui.set_width(inner_w);
+                                            ui.add_sized(
+                                                [inner_w, 56.0],
+                                                TextEdit::multiline(&mut self.new_note_input)
+                                                    .hint_text(
+                                                        RichText::new("Paste or type a note / link to save to Telegram Saved Messages…")
+                                                            .color(p.text_muted),
+                                                    )
+                                                    .desired_rows(2)
+                                                    .frame(false),
+                                            );
+                                            ui.add_space(6.0);
+                                            ui.horizontal(|ui| {
+                                                let ctrl_enter = ctx.input(|i| i.modifiers.ctrl && i.key_pressed(Key::Enter));
+                                                let can_send = !self.new_note_input.trim().is_empty() && self.providers.telegram.connected;
+                                                let send_btn = egui::Button::new(
+                                                    RichText::new("Send to Saved")
+                                                        .size(TypeScale::LABEL)
+                                                        .color(Color32::WHITE),
+                                                )
+                                                .fill(if can_send { p.accent } else { p.border_strong })
+                                                .corner_radius(CornerRadius::same(7));
+                                                if ui.add_enabled(can_send, send_btn).clicked() || (ctrl_enter && can_send) {
+                                                    let txt = self.new_note_input.trim().to_string();
+                                                    self.new_note_input.clear();
+                                                    self.telegram_worker.send(TelegramCommand::SendNote { text: txt });
+                                                }
+                                                if !self.providers.telegram.connected {
+                                                    ui.label(RichText::new("Connect Telegram to save notes").size(TypeScale::CAPTION).color(p.text_muted));
+                                                } else {
+                                                    ui.label(RichText::new("Ctrl+Enter to send").size(TypeScale::CAPTION).color(p.text_muted));
+                                                }
+                                            });
+                                        });
+                                    });
+                            });
+                            ui.add_space(12.0);
+
                             let q = self.search_query.trim().to_lowercase();
                             let visible_notes: Vec<SavedNote> = self
                                 .notes
@@ -2859,6 +2912,18 @@ impl NuvaDriveApp {
                         existing.sort_timestamp = file.sort_timestamp;
                     }
                     self.set_toast(ctx, format!("Saved '{}' to Telegram Cloud!", file.name));
+                }
+                TelegramEvent::NoteSent { note } => {
+                    self.notes.insert(
+                        0,
+                        SavedNote {
+                            message_id: note.message_id,
+                            text: note.text,
+                            date_label: note.date_label,
+                            sort_timestamp: note.sort_timestamp,
+                        },
+                    );
+                    self.set_toast(ctx, "Saved note to Telegram Saved Messages!");
                 }
                 TelegramEvent::Downloading { name } => {
                     self.set_toast(ctx, format!("Downloading '{name}' from Telegram Cloud…"));

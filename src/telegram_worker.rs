@@ -40,6 +40,9 @@ pub enum TelegramCommand {
         path: PathBuf,
         display_name: String,
     },
+    SendNote {
+        text: String,
+    },
     DownloadFile {
         message_id: i32,
         dest_path: PathBuf,
@@ -75,6 +78,9 @@ pub enum TelegramEvent {
     FileUploaded {
         file: RemoteFile,
         local_path: PathBuf,
+    },
+    NoteSent {
+        note: RemoteNote,
     },
     Downloading {
         name: String,
@@ -353,6 +359,34 @@ impl TelegramWorker {
                                     }
                                     Err(e) => {
                                         let _ = evt_tx.send(TelegramEvent::Error(format!("Send to Saved Messages failed: {e}")));
+                                    }
+                                }
+                            }
+                            TelegramCommand::SendNote { text } => {
+                                let Some(tg) = client.as_ref() else {
+                                    let _ = evt_tx.send(TelegramEvent::Error("Connect to Telegram first to save notes.".into()));
+                                    continue;
+                                };
+                                let trimmed = text.trim().to_string();
+                                if trimmed.is_empty() {
+                                    continue;
+                                }
+                                let saved_peer = PeerRef {
+                                    id: PeerId::self_user(),
+                                    auth: PeerAuth::default(),
+                                };
+                                match tg.send_message(saved_peer, InputMessage::new().text(&trimmed)).await {
+                                    Ok(sent) => {
+                                        let note = RemoteNote {
+                                            message_id: sent.id(),
+                                            text: trimmed,
+                                            date_label: sent.date().format("%d %b %Y").to_string(),
+                                            sort_timestamp: sent.date().timestamp().max(0) as u64,
+                                        };
+                                        let _ = evt_tx.send(TelegramEvent::NoteSent { note });
+                                    }
+                                    Err(e) => {
+                                        let _ = evt_tx.send(TelegramEvent::Error(format!("Failed to save note: {e}")));
                                     }
                                 }
                             }
