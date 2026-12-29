@@ -1482,30 +1482,33 @@ impl NuvaDriveApp {
                 .show(ctx, |ui| {
                     ui.set_min_width(370.0);
 
-                    // Clean status banner
+                    // Clean status row with painted dot (no missing-glyph square)
                     let (badge_txt, badge_col) = if self.providers.telegram.connected {
-                        ("●  Connected", p.success)
+                        ("Connected", p.success)
                     } else if self.telegram_is_connecting {
-                        ("●  Connecting…", p.star_gold)
+                        ("Connecting…", p.star_gold)
                     } else if self.telegram_awaiting_code {
-                        ("●  Step 2 of 2: Enter login code", p.accent_text)
+                        ("Step 2 of 2: Enter login code", p.accent_text)
                     } else if self.telegram_awaiting_password {
-                        ("●  2FA Password Required", p.accent_text)
+                        ("2FA Password Required", p.accent_text)
                     } else {
-                        ("●  Not connected", p.text_muted)
+                        ("Not connected", p.text_muted)
                     };
-                    ui.label(RichText::new(badge_txt).strong().size(12.5).color(badge_col));
+                    ui.horizontal(|ui| {
+                        let (dot_r, _) = ui.allocate_exact_size(Vec2::splat(10.0), Sense::hover());
+                        ui.painter().circle_filled(dot_r.center(), 4.0, badge_col);
+                        ui.label(RichText::new(badge_txt).strong().size(12.5).color(badge_col));
+                    });
 
+                    // Plain colored status/error text (NO box border so it never looks like an input field)
                     if !self.telegram_status_note.is_empty() {
-                        ui.add_space(4.0);
-                        egui::Frame::NONE
-                            .fill(p.card_bg)
-                            .stroke(Stroke::new(1.0, p.border_card))
-                            .corner_radius(CornerRadius::same(6))
-                            .inner_margin(Margin::symmetric(10, 6))
-                            .show(ui, |ui| {
-                                ui.label(RichText::new(&self.telegram_status_note).size(11.5).color(p.text_secondary));
-                            });
+                        ui.add_space(3.0);
+                        let note_col = if self.telegram_is_connecting || self.providers.telegram.connected {
+                            p.text_secondary
+                        } else {
+                            Color32::from_rgb(245, 158, 11)
+                        };
+                        ui.label(RichText::new(&self.telegram_status_note).size(11.5).color(note_col));
                     }
                     ui.add_space(10.0);
 
@@ -1602,13 +1605,32 @@ impl NuvaDriveApp {
                             if ui.add_enabled(!self.telegram_is_connecting, egui::Button::new(label)).clicked() {
                                 let api_id_res = self.providers.telegram.config.api_id.trim().parse::<i32>();
                                 let hash_ok = self.providers.telegram.config.api_hash.trim().len() >= 16;
-                                let phone_ok = self.providers.telegram.config.phone.trim().starts_with('+') && self.providers.telegram.config.phone.trim().len() >= 8;
+                                // Normalize common phone typos (spaces, dashes, e.g. "91+99..." -> "+9199...")
+                                let raw_phone: String = self
+                                    .providers
+                                    .telegram
+                                    .config
+                                    .phone
+                                    .chars()
+                                    .filter(|c| c.is_ascii_digit() || *c == '+')
+                                    .collect();
+                                let normalized_phone = if raw_phone.starts_with('+') {
+                                    raw_phone
+                                } else if raw_phone.contains('+') {
+                                    format!("+{}", raw_phone.replace('+', ""))
+                                } else if !raw_phone.is_empty() {
+                                    format!("+{raw_phone}")
+                                } else {
+                                    String::new()
+                                };
+                                self.providers.telegram.config.phone = normalized_phone.clone();
+                                let phone_ok = normalized_phone.starts_with('+') && normalized_phone.len() >= 8;
                                 if api_id_res.is_err() {
                                     self.telegram_status_note = "Enter a valid numeric API ID.".to_string();
                                 } else if !hash_ok {
                                     self.telegram_status_note = "Enter your full API Hash from my.telegram.org.".to_string();
                                 } else if !phone_ok {
-                                    self.telegram_status_note = "Enter your phone with country code (e.g. +91...).".to_string();
+                                    self.telegram_status_note = "Format: +91 followed by your number (e.g. +919876543210).".to_string();
                                 } else if let Ok(api_id) = api_id_res {
                                     let _ = persistence::save_telegram_config(&self.providers.telegram.config);
                                     self.telegram_is_connecting = true;
@@ -1616,7 +1638,7 @@ impl NuvaDriveApp {
                                     self.telegram_worker.send(TelegramCommand::Connect {
                                         api_id,
                                         api_hash: self.providers.telegram.config.api_hash.trim().to_string(),
-                                        phone: self.providers.telegram.config.phone.trim().to_string(),
+                                        phone: normalized_phone,
                                     });
                                 }
                             }
