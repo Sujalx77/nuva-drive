@@ -792,6 +792,45 @@ impl NuvaDriveApp {
                     self.show_security_modal = true;
                 }
 
+                // Dedicated upper Refresh pill button (syncs Telegram Cloud)
+                let ref_rect = Rect::from_min_size(
+                    Pos2::new(conn_rect.left() - 94.0, hdr.center().y - 14.0),
+                    Vec2::new(84.0, 28.0),
+                );
+                let ref_resp = ui.interact(ref_rect, Id::new("hdr_refresh_btn"), Sense::click());
+                ui.painter().rect_filled(
+                    ref_rect,
+                    8.0,
+                    if ref_resp.hovered() { p.card_hover_bg } else { p.card_bg },
+                );
+                ui.painter().rect_stroke(
+                    ref_rect,
+                    8.0,
+                    Stroke::new(1.0, if ref_resp.hovered() { p.border_strong } else { p.border_card }),
+                    egui::StrokeKind::Inside,
+                );
+                icons::draw_refresh(
+                    ui.painter(),
+                    Pos2::new(ref_rect.left() + 16.0, ref_rect.center().y),
+                    12.5,
+                    p.text_secondary,
+                );
+                ui.painter().text(
+                    Pos2::new(ref_rect.left() + 30.0, ref_rect.center().y),
+                    Align2::LEFT_CENTER,
+                    "Refresh",
+                    FontId::proportional(11.8),
+                    p.text_primary,
+                );
+                if ref_resp.clicked() {
+                    if self.providers.telegram.connected {
+                        self.set_toast(ctx, "Syncing with Telegram Cloud…");
+                        self.telegram_worker.send(TelegramCommand::SyncAll);
+                    } else {
+                        self.set_toast(ctx, "Not connected — sign in from Account");
+                    }
+                }
+
                 // Scrollable Workspace Body
                 ScrollArea::vertical()
                     .id_salt("nuva_main_scroll")
@@ -799,12 +838,8 @@ impl NuvaDriveApp {
                     .show(ui, |ui| {
                         let pad = 24.0;
 
-                        // Title + subtitle
-                        ui.add_space(18.0);
-                        ui.horizontal(|ui| {
-                            ui.add_space(pad);
-                            ui.label(RichText::new(self.current_title()).size(22.0).strong().color(p.text_primary));
-                        });
+                        // Item count subtitle only (title lives cleanly once in the header)
+                        ui.add_space(12.0);
                         ui.horizontal(|ui| {
                             ui.add_space(pad);
                             ui.label(RichText::new(format!("{} items · {} folders", visible.len(), if show_folders_section { self.folders.len() } else { 0 })).size(12.0).color(p.text_muted));
@@ -947,22 +982,6 @@ impl NuvaDriveApp {
                                 icons::draw_clock(ui.painter(), clk_r.center(), 14.0, p.text_secondary);
                                 if clk_resp.clicked() {
                                     self.active_nav = NavView::Recent;
-                                }
-
-                                // Refresh
-                                let (ref_r, ref_resp) =
-                                    ui.allocate_exact_size(Vec2::splat(28.0), Sense::click());
-                                if ref_resp.hovered() {
-                                    ui.painter().rect_filled(ref_r, 6.0, p.card_hover_bg);
-                                }
-                                icons::draw_refresh(ui.painter(), ref_r.center(), 14.0, p.text_secondary);
-                                if ref_resp.clicked() {
-                                    if self.providers.telegram.connected {
-                                        self.set_toast(ctx, "Syncing with Telegram Cloud…");
-                                        self.telegram_worker.send(TelegramCommand::SyncAll);
-                                    } else {
-                                        self.set_toast(ctx, "Not connected — sign in from Account");
-                                    }
                                 }
 
                                 // Grid / List segmented toggle
@@ -1736,7 +1755,29 @@ impl NuvaDriveApp {
                         };
                         let fill = Rect::from_min_size(bar.min, Vec2::new(bar.width() * frac, bar.height()));
                         ui.painter().rect_filled(fill, 2.0, p.accent);
-                        ui.add_space(8.0);
+                        ui.add_space(10.0);
+                        // Bottom-right version & creator credit
+                        ui.horizontal(|ui| {
+                            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                ui.add_space(pad);
+                                // Crisp 5-petal vector flower (no missing-glyph box)
+                                let (fl_r, _) = ui.allocate_exact_size(Vec2::splat(13.0), Sense::hover());
+                                let fc = fl_r.center();
+                                for i in 0..5 {
+                                    let a = i as f32 * std::f32::consts::TAU / 5.0 - std::f32::consts::FRAC_PI_2;
+                                    ui.painter().circle_filled(
+                                        Pos2::new(fc.x + a.cos() * 3.1, fc.y + a.sin() * 3.1),
+                                        2.1,
+                                        p.accent_secondary,
+                                    );
+                                }
+                                ui.painter().circle_filled(fc, 1.8, p.accent);
+                                ui.label(RichText::new("Made by Sujal").size(10.8).color(p.text_secondary));
+                                ui.label(RichText::new("·").size(10.8).color(p.text_muted));
+                                ui.label(RichText::new("v0.2.1 · Native Rust").size(10.5).color(p.text_muted));
+                            });
+                        });
+                        ui.add_space(10.0);
                     });
             });
     }
@@ -1775,6 +1816,7 @@ impl NuvaDriveApp {
         // Create Folder
         if self.show_create_folder {
             egui::Window::new("New Folder")
+                .order(egui::Order::Foreground)
                 .collapsible(false)
                 .resizable(false)
                 .anchor(Align2::CENTER_CENTER, Vec2::ZERO)
@@ -1813,6 +1855,7 @@ impl NuvaDriveApp {
         if self.show_storage_modal {
             let entries = self.providers.entries();
             egui::Window::new("Storage Options")
+                .order(egui::Order::Foreground)
                 .collapsible(false)
                 .resizable(false)
                 .anchor(Align2::CENTER_CENTER, Vec2::ZERO)
@@ -1866,6 +1909,7 @@ impl NuvaDriveApp {
         // Privacy & Security Modal
         if self.show_security_modal {
             egui::Window::new("Private & Secure")
+                .order(egui::Order::Foreground)
                 .collapsible(false)
                 .resizable(false)
                 .anchor(Align2::CENTER_CENTER, Vec2::ZERO)
@@ -1890,6 +1934,7 @@ impl NuvaDriveApp {
             let mut close_modal = false;
             let mut save_msg: Option<String> = None;
             egui::Window::new("Connect Telegram")
+                .order(egui::Order::Foreground)
                 .collapsible(false)
                 .resizable(false)
                 .anchor(Align2::CENTER_CENTER, Vec2::ZERO)
@@ -2082,6 +2127,7 @@ impl NuvaDriveApp {
         // Get Started Modal
         if self.show_get_started {
             egui::Window::new("Get Started with Nuva Drive")
+                .order(egui::Order::Foreground)
                 .collapsible(false)
                 .resizable(false)
                 .anchor(Align2::CENTER_CENTER, Vec2::ZERO)
