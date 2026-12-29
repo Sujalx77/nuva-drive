@@ -59,6 +59,8 @@ pub struct FileEntry {
     pub last_opened: u64,
     pub texture: Option<TextureHandle>,
     pub local_path: Option<PathBuf>,
+    #[allow(dead_code)]
+    pub telegram_message_id: Option<i32>,
 }
 
 impl FileEntry {

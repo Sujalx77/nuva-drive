@@ -1,8 +1,11 @@
 use crate::persistence;
+use grammers_client::types::media::Media;
 use grammers_client::types::{LoginToken, PasswordToken};
-use grammers_client::{Client, SignInError};
+use grammers_client::{Client, InputMessage, SignInError};
 use grammers_mtsender::SenderPool;
 use grammers_session::storages::SqliteSession;
+use grammers_session::types::{PeerAuth, PeerId, PeerRef};
+use std::path::PathBuf;
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::Arc;
 use tokio::sync::oneshot;
@@ -14,6 +17,16 @@ pub struct RemoteFolder {
 }
 
 #[derive(Debug, Clone)]
+pub struct RemoteFile {
+    pub message_id: i32,
+    pub name: String,
+    pub ext_badge: String,
+    pub size_bytes: u64,
+    pub date_label: String,
+    pub sort_timestamp: u64,
+}
+
+#[derive(Debug, Clone)]
 pub enum TelegramCommand {
     Connect {
         api_id: i32,
@@ -22,7 +35,11 @@ pub enum TelegramCommand {
     },
     SubmitCode(String),
     SubmitPassword(String),
-    SyncFolders,
+    SyncAll,
+    UploadFile {
+        path: PathBuf,
+        display_name: String,
+    },
     Disconnect,
 }
 
@@ -32,7 +49,15 @@ pub enum TelegramEvent {
     CodeSent { phone: String },
     PasswordRequired,
     Connected { user_label: String },
-    Synced { folders: Vec<RemoteFolder> },
+    Synced {
+        folders: Vec<RemoteFolder>,
+        files: Vec<RemoteFile>,
+    },
+    Uploading { name: String },
+    FileUploaded {
+        file: RemoteFile,
+        local_path: PathBuf,
+    },
     Disconnected,
     Error(String),
 }
@@ -104,7 +129,11 @@ impl TelegramWorker {
                                             .get_me()
                                             .await
                                             .ok()
-                                            .and_then(|u| u.username().map(|s| format!("@{s}")).or_else(|| Some(u.first_name().unwrap_or("Telegram").to_string())))
+                                            .and_then(|u| {
+                                                u.username()
+                                                    .map(|s| format!("@{s}"))
+                                                    .or_else(|| u.first_name().map(|s| s.to_string()))
+                                            })
                                             .unwrap_or_else(|| "Telegram Account".to_string());
                                         client = Some(tg);
                                         let _ = evt_tx.send(TelegramEvent::Connected { user_label: label });
@@ -113,7 +142,7 @@ impl TelegramWorker {
                                         let phone = phone.trim().to_string();
                                         if phone.is_empty() {
                                             client = Some(tg);
-                                            let _ = evt_tx.send(TelegramEvent::Error("Enter your phone number (with country code, e.g. +1...) to sign in.".into()));
+                                            let _ = evt_tx.send(TelegramEvent::Error("Enter your phone number (with country code, e.g. +91...).".into()));
                                             continue;
                                         }
                                         match tg.request_login_code(&phone, api_hash.trim()).await {
@@ -174,11 +203,12 @@ impl TelegramWorker {
                                     }
                                 }
                             }
-                            TelegramCommand::SyncFolders => {
+                            TelegramCommand::SyncAll => {
                                 let Some(tg) = client.as_ref() else {
                                     let _ = evt_tx.send(TelegramEvent::Error("Connect to Telegram first.".into()));
                                     continue;
                                 };
+                                // 1. Sync dialogs/channels as folders
                                 let mut folders = Vec::new();
                                 let mut dialogs = tg.iter_dialogs();
                                 while let Ok(Some(dialog)) = dialogs.next().await {
@@ -191,7 +221,66 @@ impl TelegramWorker {
                                         break;
                                     }
                                 }
-                                let _ = evt_tx.send(TelegramEvent::Synced { folders });
+                                // 2. Sync real files stored in Saved Messages
+                                let mut files = Vec::new();
+                                let saved_peer = PeerRef {
+                                    id: PeerId::self_user(),
+                                    auth: PeerAuth::default(),
+                                };
+                                let mut msgs = tg.iter_messages(saved_peer);
+                                while let Ok(Some(msg)) = msgs.next().await {
+                                    if let Some(rf) = message_to_remote_file(&msg) {
+                                        files.push(rf);
+                                    }
+                                    if files.len() >= 100 {
+                                        break;
+                                    }
+                                }
+                                let _ = evt_tx.send(TelegramEvent::Synced { folders, files });
+                            }
+                            TelegramCommand::UploadFile { path, display_name } => {
+                                let Some(tg) = client.as_ref() else {
+                                    let _ = evt_tx.send(TelegramEvent::Error("Connect to Telegram first to upload to cloud.".into()));
+                                    continue;
+                                };
+                                let _ = evt_tx.send(TelegramEvent::Uploading { name: display_name.clone() });
+                                let saved_peer = PeerRef {
+                                    id: PeerId::self_user(),
+                                    auth: PeerAuth::default(),
+                                };
+                                let uploaded = match tg.upload_file(&path).await {
+                                    Ok(u) => u,
+                                    Err(e) => {
+                                        let _ = evt_tx.send(TelegramEvent::Error(format!("Upload failed for {display_name}: {e}")));
+                                        continue;
+                                    }
+                                };
+                                let input_msg = InputMessage::new().text(&display_name).file(uploaded);
+                                match tg.send_message(saved_peer, input_msg).await {
+                                    Ok(sent) => {
+                                        let size_bytes = std::fs::metadata(&path).map(|m| m.len()).unwrap_or(0);
+                                        let ext_badge = path
+                                            .extension()
+                                            .and_then(|s| s.to_str())
+                                            .map(|s| s.to_uppercase())
+                                            .unwrap_or_else(|| "FILE".to_string());
+                                        let rf = RemoteFile {
+                                            message_id: sent.id(),
+                                            name: display_name,
+                                            ext_badge,
+                                            size_bytes,
+                                            date_label: "Saved to Telegram".to_string(),
+                                            sort_timestamp: sent.date().timestamp().max(0) as u64,
+                                        };
+                                        let _ = evt_tx.send(TelegramEvent::FileUploaded {
+                                            file: rf,
+                                            local_path: path,
+                                        });
+                                    }
+                                    Err(e) => {
+                                        let _ = evt_tx.send(TelegramEvent::Error(format!("Send to Saved Messages failed: {e}")));
+                                    }
+                                }
                             }
                             TelegramCommand::Disconnect => {
                                 if let Some(stop) = runner_stop.take() {
@@ -214,4 +303,47 @@ impl TelegramWorker {
     pub fn send(&self, cmd: TelegramCommand) {
         let _ = self.tx.send(cmd);
     }
+}
+
+fn message_to_remote_file(msg: &grammers_client::types::Message) -> Option<RemoteFile> {
+    let media = msg.media()?;
+    let (name, size_bytes) = match media {
+        Media::Document(doc) => {
+            let n = if !doc.name().is_empty() {
+                doc.name().to_string()
+            } else if !msg.text().trim().is_empty() {
+                msg.text().trim().to_string()
+            } else {
+                format!("document_{}", msg.id())
+            };
+            (n, doc.size().max(0) as u64)
+        }
+        Media::Photo(photo) => {
+            let n = if !msg.text().trim().is_empty() {
+                msg.text().trim().to_string()
+            } else {
+                format!("photo_{}.jpg", msg.id())
+            };
+            (n, photo.size().max(0) as u64)
+        }
+        _ => return None,
+    };
+
+    let ext_badge = std::path::Path::new(&name)
+        .extension()
+        .and_then(|s| s.to_str())
+        .map(|s| s.to_uppercase())
+        .unwrap_or_else(|| "FILE".to_string());
+
+    let date_label = msg.date().format("%d %b %Y").to_string();
+    let sort_timestamp = msg.date().timestamp().max(0) as u64;
+
+    Some(RemoteFile {
+        message_id: msg.id(),
+        name,
+        ext_badge,
+        size_bytes,
+        date_label,
+        sort_timestamp,
+    })
 }

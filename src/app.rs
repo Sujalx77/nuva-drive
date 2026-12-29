@@ -73,6 +73,23 @@ impl NuvaDriveApp {
         let folders: Vec<FolderItem> = Vec::new();
         let files: Vec<FileEntry> = Vec::new();
 
+        let saved_cfg = persistence::load_telegram_config();
+        let telegram_worker = TelegramWorker::spawn();
+        let session_exists = persistence::config_dir().join("telegram.session").exists();
+        let mut telegram_is_connecting = false;
+        let mut telegram_status_note = String::new();
+        if saved_cfg.is_complete() && session_exists {
+            if let Ok(api_id) = saved_cfg.api_id.trim().parse::<i32>() {
+                telegram_is_connecting = true;
+                telegram_status_note = "Restoring saved Telegram session…".to_string();
+                telegram_worker.send(TelegramCommand::Connect {
+                    api_id,
+                    api_hash: saved_cfg.api_hash.trim().to_string(),
+                    phone: saved_cfg.phone.trim().to_string(),
+                });
+            }
+        }
+
         Self {
             palette,
             is_oled: true,
@@ -99,14 +116,14 @@ impl NuvaDriveApp {
             show_security_modal: false,
             show_account_modal: false,
             show_get_started: false,
-            providers: ProviderRegistry::new(persistence::load_telegram_config()),
-            telegram_worker: TelegramWorker::spawn(),
-            telegram_status_note: String::new(),
+            providers: ProviderRegistry::new(saved_cfg),
+            telegram_worker,
+            telegram_status_note,
             telegram_code_input: String::new(),
             telegram_password_input: String::new(),
             telegram_awaiting_code: false,
             telegram_awaiting_password: false,
-            telegram_is_connecting: false,
+            telegram_is_connecting,
             stream_server: StreamServer::start(),
             toast: None,
             is_dragging_files: false,
@@ -195,13 +212,21 @@ impl NuvaDriveApp {
         self.open_counter += 1;
         let is_video = matches!(ext_badge.as_str(), "MOV" | "MP4" | "MKV" | "WEBM");
 
+        let is_connected = self.providers.telegram.connected;
+        if is_connected {
+            self.telegram_worker.send(TelegramCommand::UploadFile {
+                path: path.clone(),
+                display_name: name.clone(),
+            });
+        }
+
         self.files.push(FileEntry {
             id,
             folder_id,
             name,
             ext_badge,
             size_bytes,
-            date_label: "Just now".to_string(),
+            date_label: if is_connected { "Uploading…".to_string() } else { "Local only".to_string() },
             sort_timestamp: 1000 + self.open_counter,
             duration_badge: if is_video { Some("VIDEO".to_string()) } else { None },
             starred: false,
@@ -209,6 +234,7 @@ impl NuvaDriveApp {
             last_opened: self.open_counter,
             texture,
             local_path: Some(path),
+            telegram_message_id: None,
         });
     }
 
@@ -1517,8 +1543,8 @@ impl NuvaDriveApp {
                         ui.label(RichText::new("Your Telegram account is linked. Channels appear as folders.").size(12.0).color(p.text_secondary));
                         ui.add_space(12.0);
                         ui.horizontal(|ui| {
-                            if ui.button("Sync Folders").clicked() {
-                                self.telegram_worker.send(TelegramCommand::SyncFolders);
+                            if ui.button("Sync Cloud").clicked() {
+                                self.telegram_worker.send(TelegramCommand::SyncAll);
                             }
                             if ui.button("Disconnect").clicked() {
                                 self.telegram_worker.send(TelegramCommand::Disconnect);
@@ -1997,10 +2023,10 @@ impl NuvaDriveApp {
                     self.telegram_password_input.clear();
                     self.telegram_status_note = format!("Signed in as {user_label}");
                     self.set_toast(ctx, format!("Connected to Telegram as {user_label}"));
-                    self.telegram_worker.send(TelegramCommand::SyncFolders);
+                    self.telegram_worker.send(TelegramCommand::SyncAll);
                 }
-                TelegramEvent::Synced { folders } => {
-                    let mut added = 0usize;
+                TelegramEvent::Synced { folders, files } => {
+                    let mut added_folders = 0usize;
                     for rf in folders {
                         if !self.folders.iter().any(|f| f.name == rf.name) {
                             let id = self.next_folder_id;
@@ -2012,10 +2038,46 @@ impl NuvaDriveApp {
                                 display_size_hint: 0,
                                 shared: false,
                             });
-                            added += 1;
+                            added_folders += 1;
                         }
                     }
-                    self.set_toast(ctx, format!("Synced {added} new Telegram folder(s)"));
+                    let mut added_files = 0usize;
+                    for rf in files {
+                        if !self.files.iter().any(|f| f.telegram_message_id == Some(rf.message_id)) {
+                            let id = self.next_file_id;
+                            self.next_file_id += 1;
+                            let is_video = matches!(rf.ext_badge.as_str(), "MOV" | "MP4" | "MKV" | "WEBM" | "AVI");
+                            self.files.push(FileEntry {
+                                id,
+                                folder_id: None,
+                                name: rf.name,
+                                ext_badge: rf.ext_badge,
+                                size_bytes: rf.size_bytes,
+                                date_label: rf.date_label,
+                                sort_timestamp: rf.sort_timestamp,
+                                duration_badge: if is_video { Some("VIDEO".to_string()) } else { None },
+                                starred: false,
+                                trashed: false,
+                                last_opened: 0,
+                                texture: None,
+                                local_path: None,
+                                telegram_message_id: Some(rf.message_id),
+                            });
+                            added_files += 1;
+                        }
+                    }
+                    self.set_toast(ctx, format!("Synced {added_files} cloud file(s) & {added_folders} folder(s)"));
+                }
+                TelegramEvent::Uploading { name } => {
+                    self.set_toast(ctx, format!("Uploading {name} to Telegram Cloud…"));
+                }
+                TelegramEvent::FileUploaded { file, local_path } => {
+                    if let Some(existing) = self.files.iter_mut().find(|f| f.local_path.as_ref() == Some(&local_path) && f.telegram_message_id.is_none()) {
+                        existing.telegram_message_id = Some(file.message_id);
+                        existing.date_label = file.date_label;
+                        existing.sort_timestamp = file.sort_timestamp;
+                    }
+                    self.set_toast(ctx, format!("Saved '{}' to Telegram Cloud!", file.name));
                 }
                 TelegramEvent::Disconnected => {
                     self.telegram_is_connecting = false;
