@@ -158,7 +158,7 @@ impl NuvaDriveApp {
             ui_show_search: true,
             ui_show_item_count: true,
             ui_show_filter_pills: true,
-            ui_show_folders: true,
+            ui_show_folders: false,
             ui_show_dropzone: true,
             ui_show_storage_bar: true,
             ui_show_credit: true,
@@ -918,18 +918,25 @@ impl NuvaDriveApp {
                     .show(ui, |ui| {
                         let pad = 24.0;
 
-                        // Item count subtitle (customizable)
+                        // Item count subtitle (accurate for active view; no empty folder noise)
                         if self.ui_show_item_count {
                             ui.add_space(12.0);
                             ui.horizontal(|ui| {
                                 ui.add_space(pad);
-                                ui.label(RichText::new(format!("{} items · {} folders", visible.len(), if show_folders_section { self.folders.len() } else { 0 })).size(12.0).color(p.text_muted));
+                                let sub = if self.active_nav == NavView::Notes {
+                                    format!("{} saved notes", self.notes.len())
+                                } else if self.ui_show_folders && show_folders_section && !self.folders.is_empty() {
+                                    format!("{} items · {} folders", visible.len(), self.folders.len())
+                                } else {
+                                    format!("{} items", visible.len())
+                                };
+                                ui.label(RichText::new(sub).size(12.0).color(p.text_muted));
                             });
                         }
                         ui.add_space(10.0);
 
-                        // Filter pills + sort (customizable)
-                        if self.ui_show_filter_pills {
+                        // Filter pills + sort (hidden on Saved Notes view)
+                        if self.ui_show_filter_pills && self.active_nav != NavView::Notes {
                         ui.horizontal(|ui| {
                             ui.add_space(pad);
                             let pills = [("All", 0usize), ("Photos", 1), ("Videos", 2)];
@@ -952,7 +959,8 @@ impl NuvaDriveApp {
                         }
                         ui.add_space(6.0);
 
-                        // Toolbar Row
+                        // Toolbar Row (hidden on Saved Notes view)
+                        if self.active_nav != NavView::Notes {
                         ui.add_space(6.0);
                         ui.horizontal(|ui| {
                             ui.add_space(pad);
@@ -1178,6 +1186,7 @@ impl NuvaDriveApp {
                                 }
                             });
                         });
+                        }
 
                         // FOLDERS section (horizontally scrollable with slide buttons)
                         if self.ui_show_folders && show_folders_section && !self.folders.is_empty() {
@@ -1319,13 +1328,15 @@ impl NuvaDriveApp {
                             }
                         }
 
-                        // FILES section
+                        // FILES section label (hidden on Saved Notes & All Folders)
+                        if self.active_nav != NavView::Notes && self.active_nav != NavView::AllFolders {
                         ui.add_space(18.0);
                         ui.horizontal(|ui| {
                             ui.add_space(pad);
                             ui.label(RichText::new("Files").size(11.0).color(p.text_muted));
                         });
                         ui.add_space(6.0);
+                        }
 
                         let mut clicked_preview = None;
                         let mut toggle_star = None;
@@ -1366,26 +1377,31 @@ impl NuvaDriveApp {
                                             .corner_radius(CornerRadius::same(10))
                                             .inner_margin(Margin::symmetric(16, 12))
                                             .show(ui, |ui| {
-                                                ui.set_width((card_w - 32.0).max(200.0));
-                                                ui.horizontal(|ui| {
-                                                    ui.label(RichText::new(&note.date_label).size(TypeScale::CAPTION).color(p.text_muted));
-                                                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                                                        if ui.small_button("Copy").clicked() {
-                                                            ctx.copy_text(note.text.clone());
-                                                            copied = true;
-                                                        }
+                                                let inner_w = (card_w - 32.0).max(200.0);
+                                                ui.set_width(inner_w);
+                                                ui.vertical(|ui| {
+                                                    ui.set_width(inner_w);
+                                                    ui.horizontal(|ui| {
+                                                        ui.label(RichText::new(&note.date_label).size(TypeScale::CAPTION).color(p.text_muted));
+                                                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                                            if ui.small_button("Copy").clicked() {
+                                                                ctx.copy_text(note.text.clone());
+                                                                copied = true;
+                                                            }
+                                                        });
                                                     });
+                                                    ui.add_space(6.0);
+                                                    ui.add_sized(
+                                                        [inner_w, 0.0],
+                                                        egui::Label::new(
+                                                            RichText::new(&note.text)
+                                                                .size(TypeScale::BODY)
+                                                                .color(p.text_primary),
+                                                        )
+                                                        .selectable(true)
+                                                        .wrap(),
+                                                    );
                                                 });
-                                                ui.add_space(4.0);
-                                                ui.add(
-                                                    egui::Label::new(
-                                                        RichText::new(&note.text)
-                                                            .size(TypeScale::BODY)
-                                                            .color(p.text_primary),
-                                                    )
-                                                    .selectable(true)
-                                                    .wrap(),
-                                                );
                                             });
                                     });
                                     ui.add_space(8.0);
@@ -1874,7 +1890,7 @@ impl NuvaDriveApp {
                         }
 
                         // Bottom Dashed Dropzone Card (matches reference image)
-                        if self.ui_show_dropzone && self.active_nav != NavView::Trash {
+                        if self.ui_show_dropzone && self.active_nav != NavView::Trash && self.active_nav != NavView::Notes {
                             ui.add_space(12.0);
                             let dz_w = (area.width() - pad * 2.0).max(260.0);
                             ui.horizontal(|ui| {

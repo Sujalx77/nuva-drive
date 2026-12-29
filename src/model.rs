@@ -14,6 +14,7 @@ pub enum NavView {
 
 #[derive(Debug, Clone)]
 pub struct SavedNote {
+    #[allow(dead_code)]
     pub message_id: i32,
     pub text: String,
     pub date_label: String,
