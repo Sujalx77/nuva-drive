@@ -63,6 +63,11 @@ pub struct NuvaDriveApp {
     // Motion: staggered content entrance
     anim_start: f64,
     anim_sig: (String, ViewMode, SortOrder, usize, usize),
+
+    // Horizontal folder slider & press-and-hold select mode
+    folder_scroll_x: f32,
+    hold_target: Option<(usize, f64)>,
+    hold_triggered: bool,
 }
 
 impl NuvaDriveApp {
@@ -129,6 +134,9 @@ impl NuvaDriveApp {
             is_dragging_files: false,
             anim_start: 0.0,
             anim_sig: (String::new(), ViewMode::Grid, SortOrder::DateDesc, 0, 0),
+            folder_scroll_x: 0.0,
+            hold_target: None,
+            hold_triggered: false,
         }
     }
 
@@ -673,6 +681,31 @@ impl NuvaDriveApp {
                                         self.set_toast(ctx, "Deleted permanently");
                                     }
                                 } else {
+                                    let dl_count = self
+                                        .files
+                                        .iter()
+                                        .filter(|f| self.selected_ids.contains(&f.id) && f.telegram_message_id.is_some())
+                                        .count();
+                                    if dl_count > 0 && ui.button(format!("Download ({dl_count})")).clicked() {
+                                        if let Some(dir) = rfd::FileDialog::new().pick_folder() {
+                                            let jobs: Vec<(i32, String)> = self
+                                                .files
+                                                .iter()
+                                                .filter(|f| self.selected_ids.contains(&f.id))
+                                                .filter_map(|f| f.telegram_message_id.map(|mid| (mid, f.name.clone())))
+                                                .collect();
+                                            let total = jobs.len();
+                                            for (mid, name) in jobs {
+                                                let dest_path = dir.join(&name);
+                                                self.telegram_worker.send(TelegramCommand::DownloadFile {
+                                                    message_id: mid,
+                                                    dest_path,
+                                                    display_name: name,
+                                                });
+                                            }
+                                            self.set_toast(ctx, format!("Downloading {total} file(s) to {}", dir.display()));
+                                        }
+                                    }
                                     if ui.button("Star / Unstar").clicked() {
                                         for f in &mut self.files {
                                             if self.selected_ids.contains(&f.id) {
@@ -690,6 +723,9 @@ impl NuvaDriveApp {
                                         self.selected_ids.clear();
                                         self.set_toast(ctx, "Moved to Trash");
                                     }
+                                }
+                                if ui.button("Clear").clicked() {
+                                    self.selected_ids.clear();
                                 }
                             }
 
@@ -846,18 +882,32 @@ impl NuvaDriveApp {
                             });
                         });
 
-                        // FOLDERS section
+                        // FOLDERS section (horizontally scrollable with slide buttons)
                         if show_folders_section && !self.folders.is_empty() {
                             ui.add_space(16.0);
                             ui.horizontal(|ui| {
                                 ui.add_space(pad);
                                 ui.label(RichText::new("Folders").size(11.0).color(p.text_muted));
+                                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                    ui.add_space(pad);
+                                    if ui.small_button("›").clicked() {
+                                        self.folder_scroll_x += 260.0;
+                                    }
+                                    if ui.small_button("‹").clicked() {
+                                        self.folder_scroll_x = (self.folder_scroll_x - 260.0).max(0.0);
+                                    }
+                                });
                             });
                             ui.add_space(6.0);
                             let mut open_folder = None;
-                            ui.horizontal(|ui| {
-                                ui.add_space(pad);
-                                for folder in &self.folders {
+                            let scroll_out = ScrollArea::horizontal()
+                                .id_salt("folders_hscroll")
+                                .horizontal_scroll_offset(self.folder_scroll_x)
+                                .auto_shrink([false, true])
+                                .show(ui, |ui| {
+                                    ui.horizontal(|ui| {
+                                        ui.add_space(pad);
+                                        for folder in &self.folders {
                                     let (fr_raw, fresp) = ui.allocate_exact_size(
                                         Vec2::new(224.0, 56.0),
                                         Sense::click(),
@@ -945,7 +995,10 @@ impl NuvaDriveApp {
                                     }
                                     ui.add_space(6.0);
                                 }
-                            });
+                                ui.add_space(pad);
+                                    });
+                                });
+                            self.folder_scroll_x = scroll_out.state.offset.x.max(0.0);
                             if let Some(id) = open_folder {
                                 self.active_nav = NavView::Folder(id);
                                 self.selected_ids.clear();
@@ -1187,8 +1240,55 @@ impl NuvaDriveApp {
                                             );
                                         }
 
+                                        // Selection checkmark badge (shown when selected or in select mode)
+                                        let in_select_mode = !self.selected_ids.is_empty();
+                                        if selected || (in_select_mode && hovered) {
+                                            let chk_c = Pos2::new(cr.left() + 16.0, cr.top() + 16.0);
+                                            ui.painter().circle_filled(
+                                                chk_c,
+                                                10.0,
+                                                if selected { p.accent } else { Color32::from_rgba_unmultiplied(10, 12, 16, 175) },
+                                            );
+                                            ui.painter().circle_stroke(
+                                                chk_c,
+                                                10.0,
+                                                Stroke::new(1.2, if selected { Color32::WHITE } else { p.text_secondary }),
+                                            );
+                                            if selected {
+                                                ui.painter().text(chk_c, Align2::CENTER_CENTER, "✓", FontId::proportional(11.5), Color32::WHITE);
+                                            }
+                                        }
+
+                                        // Press-and-hold (0.35s) enters select mode and selects the item
+                                        if resp.is_pointer_button_down_on() {
+                                            match self.hold_target {
+                                                Some((hid, start)) if hid == file.id => {
+                                                    if !self.hold_triggered && now_card - start >= 0.35 {
+                                                        self.selected_ids.insert(file.id);
+                                                        self.hold_triggered = true;
+                                                        self.set_toast(ctx, "Select mode enabled — click items to select");
+                                                    }
+                                                }
+                                                _ => {
+                                                    self.hold_target = Some((file.id, now_card));
+                                                    self.hold_triggered = false;
+                                                }
+                                            }
+                                        } else if self.hold_target.map(|(hid, _)| hid) == Some(file.id) {
+                                            self.hold_target = None;
+                                        }
+
                                         if resp.clicked() {
-                                            clicked_preview = Some(file.id);
+                                            if self.hold_triggered {
+                                                self.hold_triggered = false;
+                                            } else if !self.selected_ids.is_empty() {
+                                                // In select mode: single-click toggles selection
+                                                if !self.selected_ids.remove(&file.id) {
+                                                    self.selected_ids.insert(file.id);
+                                                }
+                                            } else {
+                                                clicked_preview = Some(file.id);
+                                            }
                                         }
                                         resp.context_menu(|ui| {
                                             if ui.button("Preview").clicked() {
