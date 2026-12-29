@@ -53,6 +53,14 @@ pub enum TelegramCommand {
 }
 
 #[derive(Debug, Clone)]
+pub struct RemoteNote {
+    pub message_id: i32,
+    pub text: String,
+    pub date_label: String,
+    pub sort_timestamp: u64,
+}
+
+#[derive(Debug, Clone)]
 pub enum TelegramEvent {
     Connecting,
     CodeSent { phone: String },
@@ -61,6 +69,7 @@ pub enum TelegramEvent {
     Synced {
         folders: Vec<RemoteFolder>,
         files: Vec<RemoteFile>,
+        notes: Vec<RemoteNote>,
     },
     Uploading { name: String },
     FileUploaded {
@@ -229,21 +238,24 @@ impl TelegramWorker {
                                     let _ = evt_tx.send(TelegramEvent::Error("Connect to Telegram first.".into()));
                                     continue;
                                 };
-                                // 1. Sync dialogs/channels as folders
+                                // 1. Sync only real Telegram Channels as cloud folders (skip random group chats)
                                 let mut folders = Vec::new();
                                 let mut dialogs = tg.iter_dialogs();
                                 while let Ok(Some(dialog)) = dialogs.next().await {
-                                    let name = dialog.peer().name().unwrap_or("Channel").to_string();
-                                    folders.push(RemoteFolder {
-                                        name,
-                                        item_count: 0,
-                                    });
-                                    if folders.len() >= 30 {
-                                        break;
+                                    if matches!(dialog.peer(), grammers_client::types::Peer::Channel(_)) {
+                                        let name = dialog.peer().name().unwrap_or("Channel").to_string();
+                                        folders.push(RemoteFolder {
+                                            name,
+                                            item_count: 0,
+                                        });
+                                        if folders.len() >= 30 {
+                                            break;
+                                        }
                                     }
                                 }
-                                // 2. Sync real files stored in Saved Messages
+                                // 2. Sync real files & saved text notes stored in Saved Messages
                                 let mut files = Vec::new();
+                                let mut notes = Vec::new();
                                 let mut preview_jobs: Vec<(i32, String)> = Vec::new();
                                 let saved_peer = PeerRef {
                                     id: PeerId::self_user(),
@@ -257,12 +269,22 @@ impl TelegramWorker {
                                             preview_jobs.push((rf.message_id, rf.name.clone()));
                                         }
                                         files.push(rf);
+                                    } else {
+                                        let txt = msg.text().trim().to_string();
+                                        if !txt.is_empty() && notes.len() < 100 {
+                                            notes.push(RemoteNote {
+                                                message_id: msg.id(),
+                                                text: txt,
+                                                date_label: msg.date().format("%d %b %Y").to_string(),
+                                                sort_timestamp: msg.date().timestamp().max(0) as u64,
+                                            });
+                                        }
                                     }
-                                    if files.len() >= 100 {
+                                    if files.len() >= 100 && notes.len() >= 100 {
                                         break;
                                     }
                                 }
-                                let _ = evt_tx.send(TelegramEvent::Synced { folders, files });
+                                let _ = evt_tx.send(TelegramEvent::Synced { folders, files, notes });
 
                                 // 3. Background cache thumbnails for synced images so grid shows real previews
                                 let cache_dir = persistence::config_dir().join("cache");

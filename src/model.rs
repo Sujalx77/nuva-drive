@@ -6,9 +6,18 @@ pub enum NavView {
     MyStorage,
     Starred,
     Recent,
+    Notes,
     Trash,
     AllFolders,
     Folder(usize),
+}
+
+#[derive(Debug, Clone)]
+pub struct SavedNote {
+    pub message_id: i32,
+    pub text: String,
+    pub date_label: String,
+    pub sort_timestamp: u64,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]

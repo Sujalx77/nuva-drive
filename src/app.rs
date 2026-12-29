@@ -1,5 +1,5 @@
 use crate::icons;
-use crate::model::{format_bytes, FileEntry, FolderItem, NavView, SortOrder, ViewMode};
+use crate::model::{format_bytes, FileEntry, FolderItem, NavView, SavedNote, SortOrder, ViewMode};
 use crate::motion;
 use crate::persistence;
 use crate::providers::{ProviderRegistry, ProviderStatus};
@@ -19,6 +19,7 @@ pub struct NuvaDriveApp {
 
     folders: Vec<FolderItem>,
     files: Vec<FileEntry>,
+    notes: Vec<SavedNote>,
     active_nav: NavView,
     next_folder_id: usize,
     next_file_id: usize,
@@ -118,6 +119,7 @@ impl NuvaDriveApp {
             open_counter: 10,
             folders,
             files,
+            notes: Vec::new(),
             active_nav: NavView::MyStorage,
             search_query: String::new(),
             focus_search: false,
@@ -186,6 +188,7 @@ impl NuvaDriveApp {
             NavView::MyStorage => "My Storage".to_string(),
             NavView::Starred => "Starred".to_string(),
             NavView::Recent => "Recent".to_string(),
+            NavView::Notes => "Saved Notes".to_string(),
             NavView::Trash => "Trash".to_string(),
             NavView::AllFolders => "All Folders".to_string(),
             NavView::Folder(id) => self
@@ -323,7 +326,7 @@ impl NuvaDriveApp {
                 NavView::Starred => !f.trashed && f.starred,
                 NavView::Recent => !f.trashed,
                 NavView::Trash => f.trashed,
-                NavView::AllFolders => false,
+                NavView::Notes | NavView::AllFolders => false,
                 NavView::Folder(id) => !f.trashed && f.folder_id == Some(id),
             })
             .filter(|f| q.is_empty() || f.name.to_lowercase().contains(&q))
@@ -394,10 +397,11 @@ impl NuvaDriveApp {
                 });
                 ui.add_space(6.0);
 
-                let nav_items: [(NavView, &str); 4] = [
+                let nav_items: [(NavView, &str); 5] = [
                     (NavView::MyStorage, "Drive"),
                     (NavView::Starred, "Starred"),
                     (NavView::Recent, "Recent"),
+                    (NavView::Notes, "Notes"),
                     (NavView::Trash, "Trash"),
                 ];
                 for (nav, label) in nav_items {
@@ -422,6 +426,7 @@ impl NuvaDriveApp {
                         NavView::MyStorage => icons::draw_folder_outline(ui.painter(), ic, 13.5, col),
                         NavView::Starred => icons::draw_star(ui.painter(), ic, 6.2, false, col),
                         NavView::Recent => icons::draw_clock(ui.painter(), ic, 13.0, col),
+                        NavView::Notes => icons::draw_info(ui.painter(), ic, 13.0, col),
                         NavView::Trash => icons::draw_trash(ui.painter(), ic, 13.0, col),
                         NavView::AllFolders | NavView::Folder(_) => {}
                     }
@@ -664,6 +669,7 @@ impl NuvaDriveApp {
                     NavView::MyStorage => "WORKSPACE  ·  UNLIMITED TELEGRAM CLOUD",
                     NavView::Starred => "PINNED ITEMS",
                     NavView::Recent => "RECENTLY OPENED",
+                    NavView::Notes => "SAVED MESSAGES TEXT",
                     NavView::Trash => "TRASH",
                     NavView::AllFolders => "ALL TELEGRAM FOLDERS",
                     NavView::Folder(_) => "TELEGRAM FOLDER",
@@ -1327,7 +1333,68 @@ impl NuvaDriveApp {
                         let mut restore_id = None;
                         let mut download_id = None;
 
-                        if self.active_nav == NavView::AllFolders {
+                        if self.active_nav == NavView::Notes {
+                            let q = self.search_query.trim().to_lowercase();
+                            let visible_notes: Vec<SavedNote> = self
+                                .notes
+                                .iter()
+                                .filter(|n| q.is_empty() || n.text.to_lowercase().contains(&q))
+                                .cloned()
+                                .collect();
+                            if visible_notes.is_empty() {
+                                ui.add_space(28.0);
+                                ui.vertical_centered(|ui| {
+                                    ui.label(
+                                        RichText::new(if self.providers.telegram.connected {
+                                            "No saved text messages found in Saved Messages."
+                                        } else {
+                                            "Connect Telegram to load your saved text notes."
+                                        })
+                                        .size(13.0)
+                                        .color(p.text_muted),
+                                    );
+                                });
+                            } else {
+                                let mut copied = false;
+                                for note in &visible_notes {
+                                    ui.horizontal(|ui| {
+                                        ui.add_space(pad);
+                                        let card_w = (area.width() - pad * 2.0).max(260.0);
+                                        egui::Frame::NONE
+                                            .fill(p.card_bg)
+                                            .stroke(Stroke::new(1.0, p.border_card))
+                                            .corner_radius(CornerRadius::same(10))
+                                            .inner_margin(Margin::symmetric(16, 12))
+                                            .show(ui, |ui| {
+                                                ui.set_width((card_w - 32.0).max(200.0));
+                                                ui.horizontal(|ui| {
+                                                    ui.label(RichText::new(&note.date_label).size(TypeScale::CAPTION).color(p.text_muted));
+                                                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                                        if ui.small_button("Copy").clicked() {
+                                                            ctx.copy_text(note.text.clone());
+                                                            copied = true;
+                                                        }
+                                                    });
+                                                });
+                                                ui.add_space(4.0);
+                                                ui.add(
+                                                    egui::Label::new(
+                                                        RichText::new(&note.text)
+                                                            .size(TypeScale::BODY)
+                                                            .color(p.text_primary),
+                                                    )
+                                                    .selectable(true)
+                                                    .wrap(),
+                                                );
+                                            });
+                                    });
+                                    ui.add_space(8.0);
+                                }
+                                if copied {
+                                    self.set_toast(ctx, "Copied note to clipboard");
+                                }
+                            }
+                        } else if self.active_nav == NavView::AllFolders {
                             ui.horizontal(|ui| {
                                 ui.add_space(pad);
                                 if ui.button("← Back to Drive").clicked() {
@@ -2678,22 +2745,31 @@ impl NuvaDriveApp {
                     self.set_toast(ctx, format!("Connected to Telegram as {user_label}"));
                     self.telegram_worker.send(TelegramCommand::SyncAll);
                 }
-                TelegramEvent::Synced { folders, files } => {
-                    let mut added_folders = 0usize;
-                    for rf in folders {
-                        if !self.folders.iter().any(|f| f.name == rf.name) {
-                            let id = self.next_folder_id;
-                            self.next_folder_id += 1;
-                            self.folders.push(FolderItem {
-                                id,
-                                name: rf.name,
-                                display_count_hint: rf.item_count,
-                                display_size_hint: 0,
-                                shared: false,
-                            });
-                            added_folders += 1;
-                        }
-                    }
+                TelegramEvent::Synced { folders, files, notes } => {
+                    self.notes = notes
+                        .into_iter()
+                        .map(|n| SavedNote {
+                            message_id: n.message_id,
+                            text: n.text,
+                            date_label: n.date_label,
+                            sort_timestamp: n.sort_timestamp,
+                        })
+                        .collect();
+                    self.notes.sort_by(|a, b| b.sort_timestamp.cmp(&a.sort_timestamp));
+                    // Replace remote folder list cleanly with real Telegram Channels
+                    self.folders = folders
+                        .into_iter()
+                        .enumerate()
+                        .map(|(i, rf)| FolderItem {
+                            id: i + 1,
+                            name: rf.name,
+                            display_count_hint: rf.item_count,
+                            display_size_hint: 0,
+                            shared: false,
+                        })
+                        .collect();
+                    self.next_folder_id = self.folders.len() + 1;
+                    let added_folders = self.folders.len();
                     let remote_ids: std::collections::HashSet<i32> =
                         files.iter().map(|rf| rf.message_id).collect();
                     let before_len = self.files.len();
