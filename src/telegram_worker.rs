@@ -271,13 +271,13 @@ impl TelegramWorker {
                                 while let Ok(Some(msg)) = msgs.next().await {
                                     if let Some(rf) = message_to_remote_file(&msg) {
                                         let is_img = matches!(rf.ext_badge.as_str(), "PNG" | "JPG" | "JPEG" | "WEBP");
-                                        if is_img && rf.size_bytes <= 15 * 1024 * 1024 && preview_jobs.len() < 24 {
+                                        if is_img && rf.size_bytes <= 15 * 1024 * 1024 && preview_jobs.len() < 32 {
                                             preview_jobs.push((rf.message_id, rf.name.clone()));
                                         }
                                         files.push(rf);
                                     } else {
                                         let txt = msg.text().trim().to_string();
-                                        if !txt.is_empty() && notes.len() < 100 {
+                                        if !txt.is_empty() && notes.len() < 500 {
                                             notes.push(RemoteNote {
                                                 message_id: msg.id(),
                                                 text: txt,
@@ -286,7 +286,7 @@ impl TelegramWorker {
                                             });
                                         }
                                     }
-                                    if files.len() >= 100 && notes.len() >= 100 {
+                                    if files.len() >= 1000 && notes.len() >= 500 {
                                         break;
                                     }
                                 }
@@ -515,7 +515,7 @@ async fn find_saved_message(
             return Some(msg);
         }
         checked += 1;
-        if checked >= 300 {
+        if checked >= 1200 {
             break;
         }
     }

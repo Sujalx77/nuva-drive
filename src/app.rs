@@ -109,7 +109,13 @@ pub struct NuvaDriveApp {
 
 impl NuvaDriveApp {
     pub fn new(cc: &eframe::CreationContext<'_>) -> Self {
-        let palette = Palette::light_white();
+        let saved_settings = persistence::load_app_settings();
+        let start_dark = saved_settings.theme_mode == 2;
+        let palette = if start_dark {
+            Palette::oled_black()
+        } else {
+            Palette::light_white()
+        };
         apply_theme(&cc.egui_ctx, palette);
 
         let folders: Vec<FolderItem> = Vec::new();
@@ -143,7 +149,7 @@ impl NuvaDriveApp {
 
         Self {
             palette,
-            is_oled: false,
+            is_oled: start_dark,
             next_folder_id: 1,
             next_file_id: 1,
             open_counter: 10,
@@ -187,33 +193,20 @@ impl NuvaDriveApp {
             hold_target: None,
             hold_triggered: false,
             show_customize_modal: false,
-            ui_show_search: true,
-            ui_show_item_count: true,
-            ui_show_filter_pills: true,
-            ui_show_folders: false,
-            ui_show_dropzone: true,
-            ui_show_storage_bar: true,
-            ui_show_credit: true,
-            ui_folders_below_files: false,
-            setting_theme_mode: 1, // Light (Relay cream) default
+            ui_show_search: saved_settings.show_search,
+            ui_show_item_count: saved_settings.show_item_count,
+            ui_show_filter_pills: saved_settings.show_filter_pills,
+            ui_show_folders: saved_settings.show_folders,
+            ui_show_dropzone: saved_settings.show_dropzone,
+            ui_show_storage_bar: saved_settings.show_storage_bar,
+            ui_show_credit: saved_settings.show_credit,
+            ui_folders_below_files: saved_settings.folders_below_files,
+            setting_theme_mode: saved_settings.theme_mode,
             setting_language: "English",
-            setting_download_dir: {
-                #[cfg(target_os = "windows")]
-                {
-                    std::env::var("USERPROFILE")
-                        .map(|h| format!("{h}\\Downloads"))
-                        .unwrap_or_default()
-                }
-                #[cfg(not(target_os = "windows"))]
-                {
-                    std::env::var("HOME")
-                        .map(|h| format!("{h}/Downloads"))
-                        .unwrap_or_default()
-                }
-            },
-            setting_auto_sync: true,
-            setting_reveal_after_dl: true,
-            setting_eco_mode: true,
+            setting_download_dir: saved_settings.download_dir,
+            setting_auto_sync: saved_settings.auto_sync,
+            setting_reveal_after_dl: saved_settings.reveal_after_dl,
+            setting_eco_mode: saved_settings.eco_mode,
             setting_update_note: "You are on the latest version.",
             main_scroll_y: 0.0,
             main_scroll_max: 1.0,
@@ -234,6 +227,24 @@ impl NuvaDriveApp {
 
     fn total_used_bytes(&self) -> u64 {
         self.files.iter().filter(|f| !f.trashed).map(|f| f.size_bytes).sum()
+    }
+
+    fn persist_current_settings(&self) {
+        persistence::save_app_settings(&persistence::AppSettings {
+            theme_mode: self.setting_theme_mode,
+            download_dir: self.setting_download_dir.clone(),
+            auto_sync: self.setting_auto_sync,
+            reveal_after_dl: self.setting_reveal_after_dl,
+            eco_mode: self.setting_eco_mode,
+            show_search: self.ui_show_search,
+            show_item_count: self.ui_show_item_count,
+            show_filter_pills: self.ui_show_filter_pills,
+            show_folders: self.ui_show_folders,
+            show_dropzone: self.ui_show_dropzone,
+            show_storage_bar: self.ui_show_storage_bar,
+            show_credit: self.ui_show_credit,
+            folders_below_files: self.ui_folders_below_files,
+        });
     }
 
     fn set_toast(&mut self, ctx: &egui::Context, msg: impl Into<String>) {
@@ -2247,6 +2258,7 @@ impl NuvaDriveApp {
                         }
                         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                             if ui.button("Done").clicked() {
+                                self.persist_current_settings();
                                 self.show_customize_modal = false;
                             }
                         });
@@ -2469,6 +2481,7 @@ impl NuvaDriveApp {
                     });
                 });
             if close_settings {
+                self.persist_current_settings();
                 self.show_storage_modal = false;
             }
         }
@@ -3430,6 +3443,8 @@ impl eframe::App for NuvaDriveApp {
         if minimized {
             // Minimized: sleep completely — 0% GPU/CPU rendering overhead
         } else if animating {
+            ctx.request_repaint_after(std::time::Duration::from_millis(16));
+        } else if !self.setting_eco_mode {
             ctx.request_repaint_after(std::time::Duration::from_millis(16));
         } else if focused {
             // Focused & idle: gentle heartbeat for incoming Telegram events
