@@ -68,6 +68,17 @@ pub struct NuvaDriveApp {
     folder_scroll_x: f32,
     hold_target: Option<(usize, f64)>,
     hold_triggered: bool,
+
+    // Front-page Customize settings
+    show_customize_modal: bool,
+    ui_show_search: bool,
+    ui_show_item_count: bool,
+    ui_show_filter_pills: bool,
+    ui_show_folders: bool,
+    ui_show_dropzone: bool,
+    ui_show_storage_bar: bool,
+    ui_show_credit: bool,
+    ui_folders_below_files: bool,
 }
 
 impl NuvaDriveApp {
@@ -137,6 +148,15 @@ impl NuvaDriveApp {
             folder_scroll_x: 0.0,
             hold_target: None,
             hold_triggered: false,
+            show_customize_modal: false,
+            ui_show_search: true,
+            ui_show_item_count: true,
+            ui_show_filter_pills: true,
+            ui_show_folders: true,
+            ui_show_dropzone: true,
+            ui_show_storage_bar: true,
+            ui_show_credit: true,
+            ui_folders_below_files: false,
         }
     }
 
@@ -338,26 +358,23 @@ impl NuvaDriveApp {
             .show(ctx, |ui| {
                 let panel_rect = ui.max_rect();
 
-                // Brand row: [coral icon] nuva / CLOUD DRIVE
-                let (brand_rect, _) = ui.allocate_exact_size(Vec2::new(width, 82.0), Sense::hover());
+                // Brand row: [coral icon] nuva (bigger & bolder) / CLOUD DRIVE
+                let (brand_rect, _) = ui.allocate_exact_size(Vec2::new(width, 92.0), Sense::hover());
                 let logo_rect = Rect::from_min_size(
-                    Pos2::new(brand_rect.left() + 20.0, brand_rect.top() + 22.0),
-                    Vec2::splat(30.0),
+                    Pos2::new(brand_rect.left() + 18.0, brand_rect.top() + 20.0),
+                    Vec2::splat(36.0),
                 );
-                ui.painter().rect_filled(logo_rect, 8.0, coral);
-                icons::draw_nuva_logo(ui.painter(), logo_rect.shrink(3.0));
+                ui.painter().rect_filled(logo_rect, 9.0, coral);
+                icons::draw_nuva_logo(ui.painter(), logo_rect.shrink(3.5));
+                let nuva_pos = Pos2::new(logo_rect.right() + 11.0, logo_rect.center().y - 1.0);
+                // Crisp bold rendering
+                ui.painter().text(nuva_pos, Align2::LEFT_CENTER, "nuva", FontId::proportional(27.0), sb_text);
+                ui.painter().text(Pos2::new(nuva_pos.x + 0.6, nuva_pos.y), Align2::LEFT_CENTER, "nuva", FontId::proportional(27.0), sb_text);
                 ui.painter().text(
-                    Pos2::new(logo_rect.right() + 10.0, logo_rect.center().y - 1.0),
-                    Align2::LEFT_CENTER,
-                    "nuva",
-                    FontId::proportional(20.0),
-                    sb_text,
-                );
-                ui.painter().text(
-                    Pos2::new(logo_rect.right() + 10.0, logo_rect.bottom() + 14.0),
+                    Pos2::new(logo_rect.right() + 12.0, logo_rect.bottom() + 14.0),
                     Align2::LEFT_CENTER,
                     "CLOUD DRIVE",
-                    FontId::proportional(9.5),
+                    FontId::proportional(9.8),
                     sb_muted,
                 );
 
@@ -609,9 +626,9 @@ impl NuvaDriveApp {
                 let show_folders_section =
                     self.active_nav == NavView::MyStorage && self.search_query.trim().is_empty();
 
-                // Top Greeting / Header Row (Relay editorial style)
+                // Top Greeting / Header Row (bigger & bolder heading)
                 let (hdr, _) = ui.allocate_exact_size(
-                    Vec2::new(area.width(), 64.0),
+                    Vec2::new(area.width(), 74.0),
                     Sense::hover(),
                 );
                 ui.painter().rect_filled(hdr, 0.0, p.header_bg);
@@ -634,13 +651,10 @@ impl NuvaDriveApp {
                     FontId::proportional(9.5),
                     p.text_muted,
                 );
-                ui.painter().text(
-                    Pos2::new(hdr.left() + 26.0, hdr.top() + 40.0),
-                    Align2::LEFT_CENTER,
-                    self.current_title(),
-                    FontId::proportional(20.0),
-                    p.text_primary,
-                );
+                let title_pos = Pos2::new(hdr.left() + 26.0, hdr.top() + 46.0);
+                let title_txt = self.current_title();
+                ui.painter().text(title_pos, Align2::LEFT_CENTER, &title_txt, FontId::proportional(26.5), p.text_primary);
+                ui.painter().text(Pos2::new(title_pos.x + 0.6, title_pos.y), Align2::LEFT_CENTER, &title_txt, FontId::proportional(26.5), p.text_primary);
 
                 // Center Search Bar
                 let sw = 380.0f32.min((hdr.width() - 420.0).max(180.0));
@@ -831,6 +845,34 @@ impl NuvaDriveApp {
                     }
                 }
 
+                // Dedicated upper Customize pill button
+                let cust_rect = Rect::from_min_size(
+                    Pos2::new(ref_rect.left() - 96.0, hdr.center().y - 14.0),
+                    Vec2::new(88.0, 28.0),
+                );
+                let cust_resp = ui.interact(cust_rect, Id::new("hdr_customize_btn"), Sense::click());
+                ui.painter().rect_filled(
+                    cust_rect,
+                    8.0,
+                    if self.show_customize_modal { p.accent_soft_bg } else if cust_resp.hovered() { p.card_hover_bg } else { p.card_bg },
+                );
+                ui.painter().rect_stroke(
+                    cust_rect,
+                    8.0,
+                    Stroke::new(1.0, if self.show_customize_modal { p.accent } else if cust_resp.hovered() { p.border_strong } else { p.border_card }),
+                    egui::StrokeKind::Inside,
+                );
+                ui.painter().text(
+                    cust_rect.center(),
+                    Align2::CENTER_CENTER,
+                    "Customize",
+                    FontId::proportional(11.8),
+                    if self.show_customize_modal { p.accent_text } else { p.text_primary },
+                );
+                if cust_resp.clicked() {
+                    self.show_customize_modal = !self.show_customize_modal;
+                }
+
                 // Scrollable Workspace Body
                 ScrollArea::vertical()
                     .id_salt("nuva_main_scroll")
@@ -838,15 +880,18 @@ impl NuvaDriveApp {
                     .show(ui, |ui| {
                         let pad = 24.0;
 
-                        // Item count subtitle only (title lives cleanly once in the header)
-                        ui.add_space(12.0);
-                        ui.horizontal(|ui| {
-                            ui.add_space(pad);
-                            ui.label(RichText::new(format!("{} items · {} folders", visible.len(), if show_folders_section { self.folders.len() } else { 0 })).size(12.0).color(p.text_muted));
-                        });
+                        // Item count subtitle (customizable)
+                        if self.ui_show_item_count {
+                            ui.add_space(12.0);
+                            ui.horizontal(|ui| {
+                                ui.add_space(pad);
+                                ui.label(RichText::new(format!("{} items · {} folders", visible.len(), if show_folders_section { self.folders.len() } else { 0 })).size(12.0).color(p.text_muted));
+                            });
+                        }
                         ui.add_space(10.0);
 
-                        // Filter pills + sort (reference)
+                        // Filter pills + sort (customizable)
+                        if self.ui_show_filter_pills {
                         ui.horizontal(|ui| {
                             ui.add_space(pad);
                             let pills = [("All", 0usize), ("Photos", 1), ("Videos", 2)];
@@ -866,6 +911,7 @@ impl NuvaDriveApp {
                                 // sort dropdown handled below in toolbar; keep placeholder
                             });
                         });
+                        }
                         ui.add_space(6.0);
 
                         // Toolbar Row
@@ -1096,7 +1142,7 @@ impl NuvaDriveApp {
                         });
 
                         // FOLDERS section (horizontally scrollable with slide buttons)
-                        if show_folders_section && !self.folders.is_empty() {
+                        if self.ui_show_folders && show_folders_section && !self.folders.is_empty() {
                             ui.add_space(16.0);
                             ui.horizontal(|ui| {
                                 ui.add_space(pad);
@@ -1649,7 +1695,7 @@ impl NuvaDriveApp {
                         }
 
                         // Bottom Dashed Dropzone Card (matches reference image)
-                        if self.active_nav != NavView::Trash {
+                        if self.ui_show_dropzone && self.active_nav != NavView::Trash {
                             ui.add_space(12.0);
                             let dz_w = (area.width() - pad * 2.0).max(260.0);
                             ui.horizontal(|ui| {
@@ -1728,6 +1774,7 @@ impl NuvaDriveApp {
                             });
                         }
                         // Footer bar (live status & real storage usage)
+                        if self.ui_show_storage_bar {
                         ui.add_space(16.0);
                         ui.horizontal(|ui| {
                             ui.add_space(pad);
@@ -1755,29 +1802,32 @@ impl NuvaDriveApp {
                         };
                         let fill = Rect::from_min_size(bar.min, Vec2::new(bar.width() * frac, bar.height()));
                         ui.painter().rect_filled(fill, 2.0, p.accent);
+                        }
                         ui.add_space(10.0);
-                        // Bottom-right version & creator credit
-                        ui.horizontal(|ui| {
-                            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                                ui.add_space(pad);
-                                // Crisp 5-petal vector flower (no missing-glyph box)
-                                let (fl_r, _) = ui.allocate_exact_size(Vec2::splat(13.0), Sense::hover());
-                                let fc = fl_r.center();
-                                for i in 0..5 {
-                                    let a = i as f32 * std::f32::consts::TAU / 5.0 - std::f32::consts::FRAC_PI_2;
-                                    ui.painter().circle_filled(
-                                        Pos2::new(fc.x + a.cos() * 3.1, fc.y + a.sin() * 3.1),
-                                        2.1,
-                                        p.accent_secondary,
-                                    );
-                                }
-                                ui.painter().circle_filled(fc, 1.8, p.accent);
-                                ui.label(RichText::new("Made by Sujal").size(10.8).color(p.text_secondary));
-                                ui.label(RichText::new("·").size(10.8).color(p.text_muted));
-                                ui.label(RichText::new("v0.2.1 · Native Rust").size(10.5).color(p.text_muted));
+                        // Bottom-right version & creator credit (customizable)
+                        if self.ui_show_credit {
+                            ui.horizontal(|ui| {
+                                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                    ui.add_space(pad);
+                                    // Crisp 5-petal vector flower (no missing-glyph box)
+                                    let (fl_r, _) = ui.allocate_exact_size(Vec2::splat(13.0), Sense::hover());
+                                    let fc = fl_r.center();
+                                    for i in 0..5 {
+                                        let a = i as f32 * std::f32::consts::TAU / 5.0 - std::f32::consts::FRAC_PI_2;
+                                        ui.painter().circle_filled(
+                                            Pos2::new(fc.x + a.cos() * 3.1, fc.y + a.sin() * 3.1),
+                                            2.1,
+                                            p.accent_secondary,
+                                        );
+                                    }
+                                    ui.painter().circle_filled(fc, 1.8, p.accent);
+                                    ui.label(RichText::new("Made by Sujal").size(10.8).color(p.text_secondary));
+                                    ui.label(RichText::new("·").size(10.8).color(p.text_muted));
+                                    ui.label(RichText::new("v0.2.1 · Native Rust").size(10.5).color(p.text_muted));
+                                });
                             });
-                        });
-                        ui.add_space(10.0);
+                            ui.add_space(10.0);
+                        }
                     });
             });
     }
@@ -1791,6 +1841,7 @@ impl NuvaDriveApp {
             || self.show_security_modal
             || self.show_account_modal
             || self.show_get_started
+            || self.show_customize_modal
             || self.preview_file_id.is_some();
         let scrim = ctx.animate_value_with_time(
             Id::new("modal_scrim_anim"),
@@ -1810,6 +1861,50 @@ impl NuvaDriveApp {
                         0.0,
                         Color32::from_rgba_unmultiplied(0, 0, 0, (110.0 * scrim) as u8),
                     );
+                });
+        }
+
+        // Customize Front Drive Page Modal
+        if self.show_customize_modal {
+            egui::Window::new("Customize Drive Page")
+                .order(egui::Order::Foreground)
+                .collapsible(false)
+                .resizable(false)
+                .anchor(Align2::CENTER_CENTER, Vec2::ZERO)
+                .default_width(360.0)
+                .show(ctx, |ui| {
+                    ui.set_min_width(330.0);
+                    ui.label(RichText::new("Show, hide, or rearrange sections on your Drive page.").size(12.0).color(p.text_secondary));
+                    ui.add_space(10.0);
+                    ui.checkbox(&mut self.ui_show_search, "Show search bar");
+                    ui.checkbox(&mut self.ui_show_item_count, "Show item & folder count");
+                    ui.checkbox(&mut self.ui_show_filter_pills, "Show filter pills (All / Photos / Videos)");
+                    ui.checkbox(&mut self.ui_show_folders, "Show folders row");
+                    ui.checkbox(&mut self.ui_show_dropzone, "Show upload dropzone");
+                    ui.checkbox(&mut self.ui_show_storage_bar, "Show storage footer bar");
+                    ui.checkbox(&mut self.ui_show_credit, "Show creator credit (Made by Sujal)");
+                    ui.add_space(8.0);
+                    ui.separator();
+                    ui.add_space(6.0);
+                    ui.checkbox(&mut self.ui_folders_below_files, "Place folders section below files");
+                    ui.add_space(12.0);
+                    ui.horizontal(|ui| {
+                        if ui.button("Reset defaults").clicked() {
+                            self.ui_show_search = true;
+                            self.ui_show_item_count = true;
+                            self.ui_show_filter_pills = true;
+                            self.ui_show_folders = true;
+                            self.ui_show_dropzone = true;
+                            self.ui_show_storage_bar = true;
+                            self.ui_show_credit = true;
+                            self.ui_folders_below_files = false;
+                        }
+                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                            if ui.button("Done").clicked() {
+                                self.show_customize_modal = false;
+                            }
+                        });
+                    });
                 });
         }
 
@@ -2670,7 +2765,32 @@ impl eframe::App for NuvaDriveApp {
         self.draw_main_area(ctx);
         self.draw_modals(ctx);
         self.draw_toast(ctx);
-        // Keep shimmer, breathing dot, aurora and entrance motion at 60fps
-        ctx.request_repaint_after(std::time::Duration::from_millis(16));
+        // Smart adaptive Eco frame rate to keep CPU/GPU near 0% when idle or minimized
+        let (minimized, focused, pointer_moving, any_key) = ctx.input(|i| {
+            (
+                i.viewport().minimized.unwrap_or(false),
+                i.viewport().focused.unwrap_or(true),
+                i.pointer.is_moving() || i.pointer.any_down() || i.smooth_scroll_delta.length() > 0.1,
+                !i.events.is_empty(),
+            )
+        });
+        let animating = (now - self.anim_start) < 0.6
+            || self.toast.is_some()
+            || self.telegram_is_connecting
+            || self.is_dragging_files
+            || pointer_moving
+            || any_key;
+
+        if minimized {
+            // Minimized: sleep completely — 0% GPU/CPU rendering overhead
+        } else if animating {
+            ctx.request_repaint_after(std::time::Duration::from_millis(16));
+        } else if focused {
+            // Focused & idle: gentle heartbeat for incoming Telegram events
+            ctx.request_repaint_after(std::time::Duration::from_millis(500));
+        } else {
+            // Unfocused background window: ultra-low eco poll
+            ctx.request_repaint_after(std::time::Duration::from_millis(1500));
+        }
     }
 }
