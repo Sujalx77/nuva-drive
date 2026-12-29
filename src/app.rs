@@ -1220,8 +1220,26 @@ impl NuvaDriveApp {
 
                         if let Some(id) = clicked_preview {
                             self.open_counter += 1;
+                            let mut fetch_job: Option<(i32, String)> = None;
                             if let Some(f) = self.files.iter_mut().find(|f| f.id == id) {
                                 f.last_opened = self.open_counter;
+                                let local_missing = f
+                                    .local_path
+                                    .as_ref()
+                                    .map(|p| !p.exists())
+                                    .unwrap_or(true);
+                                if local_missing && f.texture.is_none() {
+                                    if let Some(mid) = f.telegram_message_id {
+                                        fetch_job = Some((mid, f.name.clone()));
+                                    }
+                                }
+                            }
+                            if let Some((mid, name)) = fetch_job {
+                                self.set_toast(ctx, format!("Loading preview for '{name}'…"));
+                                self.telegram_worker.send(TelegramCommand::FetchPreview {
+                                    message_id: mid,
+                                    display_name: name,
+                                });
                             }
                             self.preview_file_id = Some(id);
                         }
@@ -2109,7 +2127,25 @@ impl NuvaDriveApp {
                             existing.texture = thumb;
                         }
                     }
+                    // Reveal the downloaded file in Windows Explorer/Finder so the user sees it immediately
+                    Self::reveal_path_in_folder(&dest_path);
                     self.set_toast(ctx, format!("Downloaded '{name}' to {}", dest_path.display()));
+                }
+                TelegramEvent::PreviewCached { message_id, path } => {
+                    let thumb = Self::load_thumbnail(ctx, &path);
+                    if let Some(existing) = self.files.iter_mut().find(|f| f.telegram_message_id == Some(message_id)) {
+                        let needs_local = existing
+                            .local_path
+                            .as_ref()
+                            .map(|p| !p.exists())
+                            .unwrap_or(true);
+                        if needs_local {
+                            existing.local_path = Some(path);
+                        }
+                        if existing.texture.is_none() {
+                            existing.texture = thumb;
+                        }
+                    }
                 }
                 TelegramEvent::Disconnected => {
                     self.telegram_is_connecting = false;

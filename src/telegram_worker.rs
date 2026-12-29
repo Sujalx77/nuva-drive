@@ -45,6 +45,10 @@ pub enum TelegramCommand {
         dest_path: PathBuf,
         display_name: String,
     },
+    FetchPreview {
+        message_id: i32,
+        display_name: String,
+    },
     Disconnect,
 }
 
@@ -70,6 +74,10 @@ pub enum TelegramEvent {
         message_id: i32,
         name: String,
         dest_path: PathBuf,
+    },
+    PreviewCached {
+        message_id: i32,
+        path: PathBuf,
     },
     Disconnected,
     Error(String),
@@ -236,6 +244,7 @@ impl TelegramWorker {
                                 }
                                 // 2. Sync real files stored in Saved Messages
                                 let mut files = Vec::new();
+                                let mut preview_jobs: Vec<(i32, String)> = Vec::new();
                                 let saved_peer = PeerRef {
                                     id: PeerId::self_user(),
                                     auth: PeerAuth::default(),
@@ -243,6 +252,10 @@ impl TelegramWorker {
                                 let mut msgs = tg.iter_messages(saved_peer);
                                 while let Ok(Some(msg)) = msgs.next().await {
                                     if let Some(rf) = message_to_remote_file(&msg) {
+                                        let is_img = matches!(rf.ext_badge.as_str(), "PNG" | "JPG" | "JPEG" | "WEBP");
+                                        if is_img && rf.size_bytes <= 15 * 1024 * 1024 && preview_jobs.len() < 24 {
+                                            preview_jobs.push((rf.message_id, rf.name.clone()));
+                                        }
                                         files.push(rf);
                                     }
                                     if files.len() >= 100 {
@@ -250,6 +263,34 @@ impl TelegramWorker {
                                     }
                                 }
                                 let _ = evt_tx.send(TelegramEvent::Synced { folders, files });
+
+                                // 3. Background cache thumbnails for synced images so grid shows real previews
+                                let cache_dir = persistence::config_dir().join("cache");
+                                let _ = std::fs::create_dir_all(&cache_dir);
+                                for (mid, name) in preview_jobs {
+                                    let safe: String = name
+                                        .chars()
+                                        .map(|c| if c.is_ascii_alphanumeric() || c == '.' || c == '_' || c == '-' { c } else { '_' })
+                                        .collect();
+                                    let target = cache_dir.join(format!("{mid}_{safe}"));
+                                    if target.exists() && std::fs::metadata(&target).map(|m| m.len()).unwrap_or(0) > 0 {
+                                        let _ = evt_tx.send(TelegramEvent::PreviewCached {
+                                            message_id: mid,
+                                            path: target,
+                                        });
+                                        continue;
+                                    }
+                                    if let Ok(rows) = tg.get_messages_by_id(saved_peer, &[mid]).await {
+                                        if let Some(Some(msg)) = rows.first() {
+                                            if matches!(msg.download_media(&target).await, Ok(true)) {
+                                                let _ = evt_tx.send(TelegramEvent::PreviewCached {
+                                                    message_id: mid,
+                                                    path: target,
+                                                });
+                                            }
+                                        }
+                                    }
+                                }
                             }
                             TelegramCommand::UploadFile { path, display_name } => {
                                 let Some(tg) = client.as_ref() else {
@@ -307,6 +348,9 @@ impl TelegramWorker {
                                 let _ = evt_tx.send(TelegramEvent::Downloading {
                                     name: display_name.clone(),
                                 });
+                                if let Some(parent) = dest_path.parent() {
+                                    let _ = std::fs::create_dir_all(parent);
+                                }
                                 let saved_peer = PeerRef {
                                     id: PeerId::self_user(),
                                     auth: PeerAuth::default(),
@@ -324,17 +368,64 @@ impl TelegramWorker {
                                 };
                                 match msg.download_media(&dest_path).await {
                                     Ok(true) => {
-                                        let _ = evt_tx.send(TelegramEvent::FileDownloaded {
-                                            message_id,
-                                            name: display_name,
-                                            dest_path,
-                                        });
+                                        let size = std::fs::metadata(&dest_path).map(|m| m.len()).unwrap_or(0);
+                                        if size > 0 {
+                                            let _ = evt_tx.send(TelegramEvent::FileDownloaded {
+                                                message_id,
+                                                name: display_name,
+                                                dest_path,
+                                            });
+                                        } else {
+                                            let _ = evt_tx.send(TelegramEvent::Error(format!("Downloaded '{display_name}' was empty (0 bytes).")));
+                                        }
                                     }
                                     Ok(false) => {
                                         let _ = evt_tx.send(TelegramEvent::Error(format!("'{display_name}' has no downloadable media.")));
                                     }
                                     Err(e) => {
                                         let _ = evt_tx.send(TelegramEvent::Error(format!("Download failed for '{display_name}': {e}")));
+                                    }
+                                }
+                            }
+                            TelegramCommand::FetchPreview {
+                                message_id,
+                                display_name,
+                            } => {
+                                let Some(tg) = client.as_ref() else {
+                                    continue;
+                                };
+                                let cache_dir = persistence::config_dir().join("cache");
+                                let _ = std::fs::create_dir_all(&cache_dir);
+                                let safe: String = display_name
+                                    .chars()
+                                    .map(|c| if c.is_ascii_alphanumeric() || c == '.' || c == '_' || c == '-' { c } else { '_' })
+                                    .collect();
+                                let target = cache_dir.join(format!("{message_id}_{safe}"));
+                                if target.exists() && std::fs::metadata(&target).map(|m| m.len()).unwrap_or(0) > 0 {
+                                    let _ = evt_tx.send(TelegramEvent::PreviewCached {
+                                        message_id,
+                                        path: target,
+                                    });
+                                    continue;
+                                }
+                                let saved_peer = PeerRef {
+                                    id: PeerId::self_user(),
+                                    auth: PeerAuth::default(),
+                                };
+                                if let Ok(rows) = tg.get_messages_by_id(saved_peer, &[message_id]).await {
+                                    if let Some(Some(msg)) = rows.first() {
+                                        match msg.download_media(&target).await {
+                                            Ok(true) => {
+                                                let _ = evt_tx.send(TelegramEvent::PreviewCached {
+                                                    message_id,
+                                                    path: target,
+                                                });
+                                            }
+                                            Ok(false) => {}
+                                            Err(e) => {
+                                                let _ = evt_tx.send(TelegramEvent::Error(format!("Preview download failed: {e}")));
+                                            }
+                                        }
                                     }
                                 }
                             }
