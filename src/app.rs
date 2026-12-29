@@ -727,7 +727,12 @@ impl NuvaDriveApp {
                                 }
                                 icons::draw_refresh(ui.painter(), ref_r.center(), 14.0, p.text_secondary);
                                 if ref_resp.clicked() {
-                                    self.set_toast(ctx, "Synced with Telegram Cloud");
+                                    if self.providers.telegram.connected {
+                                        self.set_toast(ctx, "Syncing with Telegram Cloud…");
+                                        self.telegram_worker.send(TelegramCommand::SyncAll);
+                                    } else {
+                                        self.set_toast(ctx, "Not connected — sign in from Account");
+                                    }
                                 }
 
                                 // Grid / List segmented toggle
@@ -2078,6 +2083,20 @@ impl NuvaDriveApp {
                             added_folders += 1;
                         }
                     }
+                    let remote_ids: std::collections::HashSet<i32> =
+                        files.iter().map(|rf| rf.message_id).collect();
+                    let before_len = self.files.len();
+                    self.files.retain(|f| match f.telegram_message_id {
+                        Some(mid) => remote_ids.contains(&mid),
+                        None => true,
+                    });
+                    let removed_files = before_len.saturating_sub(self.files.len());
+                    if let Some(pid) = self.preview_file_id {
+                        if !self.files.iter().any(|f| f.id == pid) {
+                            self.preview_file_id = None;
+                        }
+                    }
+
                     let mut added_files = 0usize;
                     for rf in files {
                         if !self.files.iter().any(|f| f.telegram_message_id == Some(rf.message_id)) {
@@ -2103,7 +2122,14 @@ impl NuvaDriveApp {
                             added_files += 1;
                         }
                     }
-                    self.set_toast(ctx, format!("Synced {added_files} cloud file(s) & {added_folders} folder(s)"));
+                    if removed_files > 0 {
+                        self.set_toast(
+                            ctx,
+                            format!("Synced: +{added_files} added, -{removed_files} removed from Telegram"),
+                        );
+                    } else {
+                        self.set_toast(ctx, format!("Synced {added_files} cloud file(s) & {added_folders} folder(s)"));
+                    }
                 }
                 TelegramEvent::Uploading { name } => {
                     self.set_toast(ctx, format!("Uploading {name} to Telegram Cloud…"));
