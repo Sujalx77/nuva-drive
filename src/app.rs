@@ -934,7 +934,15 @@ impl NuvaDriveApp {
                     self.show_customize_modal = !self.show_customize_modal;
                 }
 
-                // Scrollable Workspace Body (captures live scroll offset for scroll-linked motion)
+                // Strictly clip ScrollArea below the header so scrolled pills/cards can never bleed into the header
+                let body_rect = Rect::from_min_max(
+                    Pos2::new(area.left(), hdr.bottom()),
+                    area.right_bottom(),
+                );
+                let mut main_scroll_y = self.main_scroll_y;
+                let mut main_scroll_max = self.main_scroll_max;
+                ui.allocate_ui_at_rect(body_rect, |ui| {
+                ui.set_clip_rect(body_rect);
                 let main_scroll_out = ScrollArea::vertical()
                     .id_salt("nuva_main_scroll")
                     .auto_shrink([false, false])
@@ -2098,8 +2106,11 @@ impl NuvaDriveApp {
                             ui.add_space(10.0);
                         }
                     });
-                self.main_scroll_y = main_scroll_out.state.offset.y.max(0.0);
-                self.main_scroll_max = (main_scroll_out.content_size.y - main_scroll_out.inner_rect.height()).max(0.0);
+                main_scroll_y = main_scroll_out.state.offset.y.max(0.0);
+                main_scroll_max = (main_scroll_out.content_size.y - main_scroll_out.inner_rect.height()).max(0.0);
+                });
+                self.main_scroll_y = main_scroll_y;
+                self.main_scroll_max = main_scroll_max;
             });
     }
 
