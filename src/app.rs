@@ -5,7 +5,7 @@ use crate::persistence;
 use crate::providers::{ProviderRegistry, ProviderStatus};
 use crate::stream_server::StreamServer;
 use crate::telegram_worker::{TelegramCommand, TelegramEvent, TelegramWorker};
-use crate::theme::{apply_theme, Palette};
+use crate::theme::{apply_theme, Grid12, Palette, TypeScale};
 use eframe::egui::{
     self, Align, Align2, Color32, ColorImage, CornerRadius, FontId, Id, Key, Layout, Margin, Pos2,
     Rect, RichText, ScrollArea, Sense, Stroke, TextEdit, TextureHandle, TextureOptions, Vec2,
@@ -79,6 +79,10 @@ pub struct NuvaDriveApp {
     ui_show_storage_bar: bool,
     ui_show_credit: bool,
     ui_folders_below_files: bool,
+
+    // Scroll-linked motion state
+    main_scroll_y: f32,
+    main_scroll_max: f32,
 }
 
 impl NuvaDriveApp {
@@ -157,6 +161,8 @@ impl NuvaDriveApp {
             ui_show_storage_bar: true,
             ui_show_credit: true,
             ui_folders_below_files: false,
+            main_scroll_y: 0.0,
+            main_scroll_max: 1.0,
         }
     }
 
@@ -633,8 +639,26 @@ impl NuvaDriveApp {
                     Vec2::new(area.width(), 74.0),
                     Sense::hover(),
                 );
-                // Clean header bottom without harsh overlapping line
+                // Clean header bottom with scroll-linked hairline & single-accent progress indicator
                 ui.painter().rect_filled(hdr, 0.0, p.header_bg);
+                let scroll_t = (self.main_scroll_y / 36.0).clamp(0.0, 1.0);
+                if scroll_t > 0.01 {
+                    ui.painter().line_segment(
+                        [hdr.left_bottom(), hdr.right_bottom()],
+                        Stroke::new(1.0, p.border_card.gamma_multiply(scroll_t)),
+                    );
+                    if self.main_scroll_max > 8.0 {
+                        let prog = (self.main_scroll_y / self.main_scroll_max).clamp(0.0, 1.0);
+                        ui.painter().rect_filled(
+                            Rect::from_min_size(
+                                Pos2::new(hdr.left(), hdr.bottom() - 2.0),
+                                Vec2::new(hdr.width() * prog, 2.0),
+                            ),
+                            0.0,
+                            p.accent.gamma_multiply(0.85),
+                        );
+                    }
+                }
 
                 let eyebrow = match self.active_nav {
                     NavView::MyStorage => "WORKSPACE  ·  UNLIMITED TELEGRAM CLOUD",
@@ -653,8 +677,8 @@ impl NuvaDriveApp {
                 );
                 let title_pos = Pos2::new(hdr.left() + 26.0, hdr.top() + 44.0);
                 let title_txt = self.current_title();
-                ui.painter().text(title_pos, Align2::LEFT_CENTER, &title_txt, FontId::proportional(26.5), p.text_primary);
-                ui.painter().text(Pos2::new(title_pos.x + 0.6, title_pos.y), Align2::LEFT_CENTER, &title_txt, FontId::proportional(26.5), p.text_primary);
+                ui.painter().text(title_pos, Align2::LEFT_CENTER, &title_txt, FontId::proportional(TypeScale::DISPLAY), p.text_primary);
+                ui.painter().text(Pos2::new(title_pos.x + 0.65, title_pos.y), Align2::LEFT_CENTER, &title_txt, FontId::proportional(TypeScale::DISPLAY), p.text_primary);
 
                 // Search bar strictly bounded between heading (left) and Customize button (right)
                 if self.ui_show_search {
@@ -881,8 +905,8 @@ impl NuvaDriveApp {
                     self.show_customize_modal = !self.show_customize_modal;
                 }
 
-                // Scrollable Workspace Body
-                ScrollArea::vertical()
+                // Scrollable Workspace Body (captures live scroll offset for scroll-linked motion)
+                let main_scroll_out = ScrollArea::vertical()
                     .id_salt("nuva_main_scroll")
                     .auto_shrink([false, false])
                     .show(ui, |ui| {
@@ -1322,8 +1346,9 @@ impl NuvaDriveApp {
                                 .collect();
                             let avail_w = (area.width() - pad * 2.0).max(260.0);
                             let gap = 14.0;
-                            let cols = if avail_w >= 960.0 { 4 } else if avail_w >= 680.0 { 3 } else { 2 };
-                            let fw = (avail_w - gap * (cols as f32 - 1.0)) / cols as f32;
+                            let grid = Grid12::new(avail_w, gap);
+                            let cols = grid.cards_per_row();
+                            let fw = grid.span_width(grid.card_span());
                             let rows = (filtered.len() + cols - 1) / cols;
                             let mut open_from_all = None;
                             for row in 0..rows {
@@ -1495,8 +1520,9 @@ impl NuvaDriveApp {
                         } else {
                             let avail_w = (area.width() - pad * 2.0).max(300.0);
                             let gap = 16.0;
-                            let cols = if avail_w >= 900.0 { 4 } else if avail_w >= 640.0 { 3 } else { 2 };
-                            let card_w = (avail_w - gap * (cols as f32 - 1.0)) / cols as f32;
+                            let grid = Grid12::new(avail_w, gap);
+                            let cols = grid.cards_per_row();
+                            let card_w = grid.span_width(grid.card_span());
                             let card_h = (card_w * 0.62).clamp(130.0, 180.0);
                             let thumb_h = card_h;
                             let rows = (visible.len() + cols - 1) / cols;
@@ -1909,12 +1935,14 @@ impl NuvaDriveApp {
                                     ui.painter().circle_filled(fc, 1.8, p.accent);
                                     ui.label(RichText::new("Made by Sujal").size(10.8).color(p.text_secondary));
                                     ui.label(RichText::new("·").size(10.8).color(p.text_muted));
-                                    ui.label(RichText::new("v0.2.1 · Native Rust").size(10.5).color(p.text_muted));
+                                    ui.label(RichText::new("v0.2.1 · Native Rust").size(TypeScale::CAPTION).color(p.text_muted));
                                 });
                             });
                             ui.add_space(10.0);
                         }
                     });
+                self.main_scroll_y = main_scroll_out.state.offset.y.max(0.0);
+                self.main_scroll_max = (main_scroll_out.content_size.y - main_scroll_out.inner_rect.height()).max(0.0);
             });
     }
 

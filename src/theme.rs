@@ -1,5 +1,56 @@
 use eframe::egui::{self, Color32, CornerRadius, Stroke, Vec2};
 
+/// Harmonious typographic scale for clear visual hierarchy.
+pub struct TypeScale;
+
+#[allow(dead_code)]
+impl TypeScale {
+    pub const DISPLAY: f32 = 28.0; // Page title (My Storage, Starred, etc.)
+    pub const BRAND: f32 = 27.0;   // Sidebar "nuva" wordmark
+    pub const HEADING: f32 = 20.0; // Empty state / modal hero headings
+    pub const SUBHEAD: f32 = 13.5; // Card titles / primary labels
+    pub const BODY: f32 = 12.5;    // Default readable UI text
+    pub const LABEL: f32 = 11.5;   // Pills, buttons, toolbar items
+    pub const CAPTION: f32 = 10.5; // File metadata, counts, timestamps
+    pub const MICRO: f32 = 9.5;    // Tracked uppercase eyebrows & badges
+}
+
+/// 12-column responsive layout grid calculator so folders, files,
+/// and full-span sections align to the exact same vertical rhythm.
+pub struct Grid12 {
+    pub avail_w: f32,
+    pub gap: f32,
+}
+
+impl Grid12 {
+    pub fn new(avail_w: f32, gap: f32) -> Self {
+        Self {
+            avail_w: avail_w.max(240.0),
+            gap,
+        }
+    }
+
+    /// Number of columns each card spans (3 => 4 cards/row, 4 => 3 cards/row, 6 => 2 cards/row).
+    pub fn card_span(&self) -> usize {
+        if self.avail_w >= 960.0 {
+            3
+        } else if self.avail_w >= 680.0 {
+            4
+        } else {
+            6
+        }
+    }
+
+    pub fn cards_per_row(&self) -> usize {
+        12 / self.card_span()
+    }
+
+    pub fn span_width(&self, cols: usize) -> f32 {
+        let single_col = (self.avail_w - self.gap * 11.0) / 12.0;
+        (single_col * cols as f32 + self.gap * (cols.saturating_sub(1)) as f32).max(120.0)
+    }
+}
+
 /// Dynamic palette. Cool graphite shell with a single copper accent.
 #[derive(Clone, Copy)]
 pub struct Palette {
