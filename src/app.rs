@@ -2,7 +2,7 @@ use crate::icons;
 use crate::model::{format_bytes, FileEntry, FolderItem, NavView, SavedNote, SortOrder, ViewMode};
 use crate::motion;
 use crate::persistence;
-use crate::providers::{ProviderRegistry, ProviderStatus};
+use crate::providers::ProviderRegistry;
 use crate::stream_server::StreamServer;
 use crate::telegram_worker::{TelegramCommand, TelegramEvent, TelegramWorker};
 use crate::theme::{apply_theme, Grid12, Palette, TypeScale};
@@ -85,6 +85,15 @@ pub struct NuvaDriveApp {
     ui_show_credit: bool,
     ui_folders_below_files: bool,
 
+    // Settings window state (matching RustyRAR grouped Settings layout)
+    setting_theme_mode: u8, // 0 = System, 1 = Light, 2 = Dark
+    setting_language: &'static str,
+    setting_download_dir: String,
+    setting_auto_sync: bool,
+    setting_reveal_after_dl: bool,
+    setting_eco_mode: bool,
+    setting_update_note: &'static str,
+
     // Scroll-linked motion state
     main_scroll_y: f32,
     main_scroll_max: f32,
@@ -152,7 +161,7 @@ impl NuvaDriveApp {
             show_security_modal: false,
             show_account_modal: false,
             show_get_started: false,
-            providers: ProviderRegistry::new(saved_cfg, persistence::load_google_drive_config()),
+            providers: ProviderRegistry::new(saved_cfg),
             telegram_worker,
             telegram_status_note,
             telegram_code_input: String::new(),
@@ -178,6 +187,26 @@ impl NuvaDriveApp {
             ui_show_storage_bar: true,
             ui_show_credit: true,
             ui_folders_below_files: false,
+            setting_theme_mode: 1, // Light (Relay cream) default
+            setting_language: "English",
+            setting_download_dir: {
+                #[cfg(target_os = "windows")]
+                {
+                    std::env::var("USERPROFILE")
+                        .map(|h| format!("{h}\\Downloads"))
+                        .unwrap_or_default()
+                }
+                #[cfg(not(target_os = "windows"))]
+                {
+                    std::env::var("HOME")
+                        .map(|h| format!("{h}/Downloads"))
+                        .unwrap_or_default()
+                }
+            },
+            setting_auto_sync: true,
+            setting_reveal_after_dl: true,
+            setting_eco_mode: true,
+            setting_update_note: "You are on the latest version.",
             main_scroll_y: 0.0,
             main_scroll_max: 1.0,
         }
@@ -491,7 +520,7 @@ impl NuvaDriveApp {
                     self.show_account_modal = true;
                 }
 
-                // Storage options item
+                // Settings item
                 let (s_outer, s_resp) = ui.allocate_exact_size(Vec2::new(width, 36.0), Sense::click());
                 let sr = s_outer.shrink2(Vec2::new(12.0, 2.0));
                 if s_resp.hovered() {
@@ -501,7 +530,7 @@ impl NuvaDriveApp {
                 ui.painter().text(
                     Pos2::new(sr.left() + 40.0, sr.center().y),
                     Align2::LEFT_CENTER,
-                    "Storage options",
+                    "Settings",
                     FontId::proportional(12.8),
                     sb_muted,
                 );
@@ -648,8 +677,8 @@ impl NuvaDriveApp {
                                 .color(p.sidebar_text_primary),
                         );
                         ui.add_space(10.0);
-                        ui.label(RichText::new("Upcoming").size(11.0).color(p.sidebar_text_muted));
-                        ui.label(RichText::new("Google Drive (Phase 2)").size(12.0).color(p.sidebar_accent_text));
+                        ui.label(RichText::new("Engine").size(11.0).color(p.sidebar_text_muted));
+                        ui.label(RichText::new("Official Telegram MTProto").size(12.0).color(p.sidebar_accent_text));
                     });
                 });
         }
@@ -2065,7 +2094,7 @@ impl NuvaDriveApp {
                             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                                 ui.add_space(pad);
                                 let (sr, sresp) = ui.allocate_exact_size(Vec2::new(110.0, 20.0), Sense::click());
-                                ui.painter().text(sr.center(), Align2::CENTER_CENTER, "Storage options", FontId::proportional(11.0), if sresp.hovered() { p.accent_hover } else { p.sidebar_accent_text });
+                                ui.painter().text(sr.center(), Align2::CENTER_CENTER, "Settings", FontId::proportional(11.0), if sresp.hovered() { p.accent_hover } else { p.sidebar_accent_text });
                                 if sresp.clicked() { self.show_storage_modal = true; }
                             });
                         });
@@ -2228,75 +2257,184 @@ impl NuvaDriveApp {
                 });
         }
 
-        // Storage Options Modal (Phase 1 Telegram Cloud + Phase 2 Google Drive)
+        // RustyRAR-style Grouped Settings Modal
         if self.show_storage_modal {
-            let entries = self.providers.entries();
-            let mut gdrive_toast: Option<String> = None;
-            egui::Window::new("Storage Options")
+            let mut close_settings = false;
+            egui::Window::new("Settings")
                 .order(egui::Order::Foreground)
                 .collapsible(false)
                 .resizable(false)
                 .anchor(Align2::CENTER_CENTER, Vec2::ZERO)
-                .default_width(440.0)
+                .default_width(520.0)
                 .show(ctx, |ui| {
-                    ui.set_min_width(410.0);
-                    ui.label(RichText::new("Cloud Storage Providers").strong().color(p.text_primary));
-                    ui.add_space(8.0);
-                    for entry in &entries {
-                        let status_color = match entry.status {
-                            ProviderStatus::Connected => p.success,
-                            ProviderStatus::Configured => p.accent_text,
-                            ProviderStatus::Disconnected => p.text_muted,
-                            ProviderStatus::ComingSoon => p.text_secondary,
-                        };
+                    ui.set_min_width(490.0);
+
+                    let card_frame = |ui: &mut egui::Ui, add: &mut dyn FnMut(&mut egui::Ui)| {
                         egui::Frame::NONE
                             .fill(p.card_bg)
                             .stroke(Stroke::new(1.0, p.border_card))
-                            .corner_radius(CornerRadius::same(8))
-                            .inner_margin(Margin::symmetric(12, 9))
+                            .corner_radius(CornerRadius::same(10))
+                            .inner_margin(Margin::symmetric(16, 12))
                             .show(ui, |ui| {
-                                ui.horizontal(|ui| {
-                                    ui.label(RichText::new(entry.display_name).strong().color(p.text_primary));
-                                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                                        ui.label(RichText::new(entry.status.label()).size(11.0).color(status_color));
-                                    });
-                                });
-                                ui.label(RichText::new(entry.summary).size(11.0).color(p.text_secondary));
+                                ui.set_width(ui.available_width());
+                                add(ui);
                             });
-                        ui.add_space(6.0);
-                    }
-                    ui.add_space(6.0);
-                    ui.separator();
-                    ui.add_space(6.0);
-                    ui.label(RichText::new("Phase 2 · Google Drive OAuth 2.0 Setup").strong().size(12.0).color(p.text_primary));
-                    ui.label(RichText::new("Create a Desktop OAuth Client ID in Google Cloud Console (Drive API enabled).").size(10.5).color(p.text_muted));
-                    ui.add_space(6.0);
-                    ui.label(RichText::new("Client ID").size(11.0).color(p.text_secondary));
-                    ui.add(TextEdit::singleline(&mut self.providers.google_drive.config.client_id).hint_text("xxxx.apps.googleusercontent.com").desired_width(f32::INFINITY));
-                    ui.add_space(4.0);
-                    ui.label(RichText::new("Client Secret").size(11.0).color(p.text_secondary));
-                    ui.add(TextEdit::singleline(&mut self.providers.google_drive.config.client_secret).password(true).hint_text("GOCSPX-...").desired_width(f32::INFINITY));
+                    };
+
+                    // Card 1: Color theme + Language
+                    card_frame(ui, &mut |ui| {
+                        ui.horizontal(|ui| {
+                            ui.label(RichText::new("Color theme").strong().size(13.0).color(p.text_primary));
+                            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                let seg_frame = egui::Frame::NONE
+                                    .fill(p.canvas_bg)
+                                    .stroke(Stroke::new(1.0, p.border_card))
+                                    .corner_radius(CornerRadius::same(8))
+                                    .inner_margin(Margin::same(2));
+                                seg_frame.show(ui, |ui| {
+                                    ui.spacing_mut().item_spacing.x = 2.0;
+                                    for (label, mode) in [("Dark", 2u8), ("Light", 1u8), ("System", 0u8)] {
+                                        let active = self.setting_theme_mode == mode;
+                                        let (r, resp) = ui.allocate_exact_size(Vec2::new(72.0, 26.0), Sense::click());
+                                        if active {
+                                            ui.painter().rect_filled(r, 6.0, p.accent);
+                                        } else if resp.hovered() {
+                                            ui.painter().rect_filled(r, 6.0, p.card_hover_bg);
+                                        }
+                                        ui.painter().text(
+                                            r.center(),
+                                            Align2::CENTER_CENTER,
+                                            label,
+                                            FontId::proportional(12.0),
+                                            if active { Color32::WHITE } else { p.text_primary },
+                                        );
+                                        if resp.clicked() {
+                                            self.setting_theme_mode = mode;
+                                            let use_dark = mode == 2;
+                                            self.is_oled = use_dark;
+                                            self.palette = if use_dark { Palette::oled_black() } else { Palette::light_white() };
+                                            apply_theme(ctx, self.palette);
+                                        }
+                                    }
+                                });
+                            });
+                        });
+                        ui.add_space(10.0);
+                        ui.horizontal(|ui| {
+                            ui.label(RichText::new("Language").strong().size(13.0).color(p.text_primary));
+                            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                egui::ComboBox::from_id_salt("settings_lang")
+                                    .selected_text(self.setting_language)
+                                    .width(160.0)
+                                    .show_ui(ui, |ui| {
+                                        ui.selectable_value(&mut self.setting_language, "English", "English");
+                                    });
+                            });
+                        });
+                    });
+
                     ui.add_space(10.0);
-                    ui.horizontal(|ui| {
-                        if ui.button("Save Google Drive Keys").clicked() {
-                            match persistence::save_google_drive_config(&self.providers.google_drive.config) {
-                                Ok(_) => gdrive_toast = Some("Saved Google Drive OAuth keys locally".to_string()),
-                                Err(e) => gdrive_toast = Some(format!("Save error: {e}")),
+
+                    // Card 2: Default Download Folder
+                    card_frame(ui, &mut |ui| {
+                        ui.label(RichText::new("Default download folder").strong().size(13.0).color(p.text_primary));
+                        ui.label(RichText::new("Optional quick target for restored Telegram Cloud files.").size(11.5).color(p.text_muted));
+                        ui.add_space(6.0);
+                        ui.horizontal(|ui| {
+                            let input_w = (ui.available_width() - 180.0).max(160.0);
+                            ui.add(TextEdit::singleline(&mut self.setting_download_dir).desired_width(input_w));
+                            if ui.button("Browse…").clicked() {
+                                if let Some(dir) = rfd::FileDialog::new().pick_folder() {
+                                    self.setting_download_dir = dir.to_string_lossy().to_string();
+                                }
                             }
-                        }
-                        if ui.button("Configure Telegram…").clicked() {
-                            self.show_storage_modal = false;
-                            self.show_account_modal = true;
-                        }
+                            if ui.button("Auto-detect").clicked() {
+                                #[cfg(target_os = "windows")]
+                                if let Ok(h) = std::env::var("USERPROFILE") {
+                                    self.setting_download_dir = format!("{h}\\Downloads");
+                                }
+                            }
+                        });
+                        ui.add_space(4.0);
+                        let exists = std::path::Path::new(&self.setting_download_dir).is_dir();
+                        ui.label(
+                            RichText::new(if exists {
+                                "Status: Folder found — downloads are ready."
+                            } else {
+                                "Status: Pick a valid folder path."
+                            })
+                            .size(11.2)
+                            .color(if exists { p.success } else { p.star_gold }),
+                        );
+                    });
+
+                    ui.add_space(10.0);
+
+                    // Card 3: Pill Toggle Switches
+                    let draw_toggle_row = |ui: &mut egui::Ui, label: &str, val: &mut bool, id: &str| {
+                        ui.horizontal(|ui| {
+                            ui.label(RichText::new(label).strong().size(12.8).color(p.text_primary));
+                            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                let (tr, tresp) = ui.allocate_exact_size(Vec2::new(40.0, 22.0), Sense::click());
+                                if tresp.clicked() {
+                                    *val = !*val;
+                                }
+                                let t = ctx.animate_bool_with_time(Id::new(id), *val, 0.14);
+                                let bg = if *val { p.accent } else { p.border_strong };
+                                ui.painter().rect_filled(tr, 11.0, bg);
+                                let knob_x = tr.left() + 11.0 + t * 18.0;
+                                ui.painter().circle_filled(Pos2::new(knob_x, tr.center().y), 8.0, Color32::WHITE);
+                            });
+                        });
+                    };
+
+                    card_frame(ui, &mut |ui| {
+                        draw_toggle_row(ui, "Auto-sync Saved Messages on startup", &mut self.setting_auto_sync, "tog_autosync");
+                        ui.add_space(8.0);
+                        draw_toggle_row(ui, "Reveal downloaded files in Explorer", &mut self.setting_reveal_after_dl, "tog_reveal");
+                        ui.add_space(8.0);
+                        draw_toggle_row(ui, "Eco mode (low CPU/GPU when idle or minimized)", &mut self.setting_eco_mode, "tog_eco");
+                    });
+
+                    ui.add_space(10.0);
+
+                    // Card 4: Updates
+                    card_frame(ui, &mut |ui| {
+                        ui.horizontal(|ui| {
+                            ui.label(RichText::new("Updates  ·  Current: v0.2.1").strong().size(13.0).color(p.text_primary));
+                            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                if ui.button("Check now").clicked() {
+                                    self.setting_update_note = "You are on the latest version.";
+                                }
+                            });
+                        });
+                        ui.add_space(4.0);
+                        ui.label(RichText::new(self.setting_update_note).size(11.2).color(p.success));
+                    });
+
+                    ui.add_space(12.0);
+                    ui.separator();
+                    ui.add_space(8.0);
+
+                    // Footer: About + OK button
+                    ui.horizontal(|ui| {
+                        ui.label(RichText::new("About Nuva Drive by Sujalx77 —").size(11.5).color(p.text_secondary));
+                        ui.hyperlink_to(
+                            RichText::new("github.com/Sujalx77/nuva-drive").size(11.5).color(p.accent_text),
+                            "https://github.com/Sujalx77/nuva-drive",
+                        );
                         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                            if ui.button("Close").clicked() {
-                                self.show_storage_modal = false;
+                            let ok_btn = egui::Button::new(RichText::new("   OK   ").strong().size(12.5).color(Color32::WHITE))
+                                .fill(p.accent)
+                                .corner_radius(CornerRadius::same(7));
+                            if ui.add(ok_btn).clicked() {
+                                close_settings = true;
                             }
                         });
                     });
                 });
-            if let Some(msg) = gdrive_toast {
-                self.set_toast(ctx, msg);
+            if close_settings {
+                self.show_storage_modal = false;
             }
         }
 

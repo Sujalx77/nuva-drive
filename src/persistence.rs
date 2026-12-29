@@ -1,4 +1,3 @@
-use crate::providers::google_drive::GoogleDriveConfig;
 use crate::providers::telegram::TelegramConfig;
 use std::fs;
 use std::path::PathBuf;
@@ -52,41 +51,5 @@ pub fn save_telegram_config(cfg: &TelegramConfig) -> Result<PathBuf, String> {
         cfg.phone.trim()
     );
     fs::write(&path, content).map_err(|e| format!("Failed to write config file: {e}"))?;
-    Ok(path)
-}
-
-pub fn gdrive_config_file_path() -> PathBuf {
-    config_dir().join("gdrive.env")
-}
-
-pub fn load_google_drive_config() -> GoogleDriveConfig {
-    let mut cfg = GoogleDriveConfig::default();
-    let Ok(content) = fs::read_to_string(gdrive_config_file_path()) else {
-        return cfg;
-    };
-    for line in content.lines() {
-        let Some((k, v)) = line.split_once('=') else {
-            continue;
-        };
-        let val = v.trim().to_string();
-        match k.trim() {
-            "CLIENT_ID" => cfg.client_id = val,
-            "CLIENT_SECRET" => cfg.client_secret = val,
-            _ => {}
-        }
-    }
-    cfg
-}
-
-pub fn save_google_drive_config(cfg: &GoogleDriveConfig) -> Result<PathBuf, String> {
-    let dir = config_dir();
-    fs::create_dir_all(&dir).map_err(|e| format!("Failed to create config dir: {e}"))?;
-    let path = gdrive_config_file_path();
-    let content = format!(
-        "CLIENT_ID={}\nCLIENT_SECRET={}\n",
-        cfg.client_id.trim(),
-        cfg.client_secret.trim()
-    );
-    fs::write(&path, content).map_err(|e| format!("Failed to write Google Drive config: {e}"))?;
     Ok(path)
 }

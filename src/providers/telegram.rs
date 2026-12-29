@@ -22,8 +22,10 @@ pub struct TelegramProvider {
 
 impl TelegramProvider {
     pub fn new(config: TelegramConfig) -> Self {
-        let connected = false;
-        Self { config, connected }
+        Self {
+            config,
+            connected: false,
+        }
     }
 }
 
@@ -34,10 +36,6 @@ impl StorageProvider for TelegramProvider {
 
     fn display_name(&self) -> &'static str {
         "Telegram Cloud"
-    }
-
-    fn phase(&self) -> u8 {
-        1
     }
 
     fn status(&self) -> ProviderStatus {
@@ -54,12 +52,11 @@ impl StorageProvider for TelegramProvider {
         ProviderCapabilities {
             unlimited_storage: true,
             folders_as_channels: true,
-            oauth_required: false,
             media_streaming: true,
         }
     }
 
     fn summary(&self) -> &'static str {
-        "Saved Messages & private channels via official Telegram MTProto API."
+        "Saved Messages & notes via official Telegram MTProto API."
     }
 }
