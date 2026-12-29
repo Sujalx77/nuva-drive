@@ -631,11 +631,8 @@ impl NuvaDriveApp {
                     Vec2::new(area.width(), 74.0),
                     Sense::hover(),
                 );
+                // Clean header bottom without harsh overlapping line
                 ui.painter().rect_filled(hdr, 0.0, p.header_bg);
-                ui.painter().line_segment(
-                    [hdr.left_bottom(), hdr.right_bottom()],
-                    Stroke::new(1.0, p.border_subtle),
-                );
 
                 let eyebrow = match self.active_nav {
                     NavView::MyStorage => "WORKSPACE  ·  UNLIMITED TELEGRAM CLOUD",
@@ -651,68 +648,76 @@ impl NuvaDriveApp {
                     FontId::proportional(9.5),
                     p.text_muted,
                 );
-                let title_pos = Pos2::new(hdr.left() + 26.0, hdr.top() + 46.0);
+                let title_pos = Pos2::new(hdr.left() + 26.0, hdr.top() + 44.0);
                 let title_txt = self.current_title();
                 ui.painter().text(title_pos, Align2::LEFT_CENTER, &title_txt, FontId::proportional(26.5), p.text_primary);
                 ui.painter().text(Pos2::new(title_pos.x + 0.6, title_pos.y), Align2::LEFT_CENTER, &title_txt, FontId::proportional(26.5), p.text_primary);
 
-                // Center Search Bar
-                let sw = 380.0f32.min((hdr.width() - 420.0).max(180.0));
-                let srect = Rect::from_center_size(hdr.center(), Vec2::new(sw, 34.0));
-                ui.painter().rect_filled(srect, 8.0, p.input_bg);
-                ui.painter().rect_stroke(
-                    srect,
-                    8.0,
-                    Stroke::new(1.0, p.border_card),
-                    egui::StrokeKind::Inside,
-                );
-                icons::draw_search(
-                    ui.painter(),
-                    Pos2::new(srect.left() + 16.0, srect.center().y),
-                    13.5,
-                    p.text_muted,
-                );
-                let te_rect = Rect::from_min_max(
-                    Pos2::new(srect.left() + 30.0, srect.top() + 5.0),
-                    Pos2::new(srect.right() - 48.0, srect.bottom() - 5.0),
-                );
-                let te_resp = ui.put(
-                    te_rect,
-                    TextEdit::singleline(&mut self.search_query)
-                        .hint_text(RichText::new("Search in Nuva Drive...").color(p.text_muted))
-                        .frame(false)
-                        .text_color(p.text_primary)
-                        .font(FontId::proportional(12.5)),
-                );
-                if self.focus_search {
-                    te_resp.request_focus();
-                    self.focus_search = false;
+                // Search bar strictly bounded between heading (left) and Customize button (right)
+                if self.ui_show_search {
+                    let avail_left = hdr.left() + 225.0;
+                    let avail_right = hdr.right() - 498.0;
+                    let avail_span = (avail_right - avail_left).max(0.0);
+                    if avail_span >= 120.0 {
+                        let sw = avail_span.min(310.0);
+                        let scx = avail_left + avail_span * 0.5;
+                        let srect = Rect::from_center_size(Pos2::new(scx, hdr.center().y), Vec2::new(sw, 34.0));
+                        ui.painter().rect_filled(srect, 8.0, p.input_bg);
+                        ui.painter().rect_stroke(
+                            srect,
+                            8.0,
+                            Stroke::new(1.0, p.border_card),
+                            egui::StrokeKind::Inside,
+                        );
+                        icons::draw_search(
+                            ui.painter(),
+                            Pos2::new(srect.left() + 16.0, srect.center().y),
+                            13.5,
+                            p.text_muted,
+                        );
+                        let te_rect = Rect::from_min_max(
+                            Pos2::new(srect.left() + 30.0, srect.top() + 5.0),
+                            Pos2::new(srect.right() - 48.0, srect.bottom() - 5.0),
+                        );
+                        let te_resp = ui.put(
+                            te_rect,
+                            TextEdit::singleline(&mut self.search_query)
+                                .hint_text(RichText::new("Search in Nuva Drive...").color(p.text_muted))
+                                .frame(false)
+                                .text_color(p.text_primary)
+                                .font(FontId::proportional(12.5)),
+                        );
+                        if self.focus_search {
+                            te_resp.request_focus();
+                            self.focus_search = false;
+                        }
+                        let s_focus = ctx.animate_value_with_time(
+                            Id::new("search_focus_ring"),
+                            if te_resp.has_focus() { 1.0 } else { 0.0 },
+                            0.18,
+                        );
+                        if s_focus > 0.01 {
+                            ui.painter().rect_stroke(
+                                srect.expand(1.0 + 2.0 * s_focus),
+                                9.0,
+                                Stroke::new(1.0, p.accent.gamma_multiply(0.45 * s_focus)),
+                                egui::StrokeKind::Middle,
+                            );
+                        }
+                        let kbd_rect = Rect::from_center_size(
+                            Pos2::new(srect.right() - 24.0, srect.center().y),
+                            Vec2::new(34.0, 20.0),
+                        );
+                        ui.painter().rect_filled(kbd_rect, 4.0, p.card_hover_bg);
+                        ui.painter().text(
+                            kbd_rect.center(),
+                            Align2::CENTER_CENTER,
+                            "Ctrl K",
+                            FontId::proportional(9.5),
+                            p.text_muted,
+                        );
+                    }
                 }
-                let s_focus = ctx.animate_value_with_time(
-                    Id::new("search_focus_ring"),
-                    if te_resp.has_focus() { 1.0 } else { 0.0 },
-                    0.18,
-                );
-                if s_focus > 0.01 {
-                    ui.painter().rect_stroke(
-                        srect.expand(1.0 + 2.0 * s_focus),
-                        9.0,
-                        Stroke::new(1.0, p.accent.gamma_multiply(0.45 * s_focus)),
-                        egui::StrokeKind::Middle,
-                    );
-                }
-                let kbd_rect = Rect::from_center_size(
-                    Pos2::new(srect.right() - 24.0, srect.center().y),
-                    Vec2::new(34.0, 20.0),
-                );
-                ui.painter().rect_filled(kbd_rect, 4.0, p.card_hover_bg);
-                ui.painter().text(
-                    kbd_rect.center(),
-                    Align2::CENTER_CENTER,
-                    "Ctrl K",
-                    FontId::proportional(9.5),
-                    p.text_muted,
-                );
 
                 // Right icons: Shield, Sun, Avatar C
                 let avatar_rect = Rect::from_center_size(
@@ -1256,6 +1261,7 @@ impl NuvaDriveApp {
                                 }
                                 ui.add_space(pad);
                                     });
+                                    ui.add_space(10.0);
                                 });
                             self.folder_scroll_x = scroll_out.state.offset.x.max(0.0);
                             if let Some(id) = open_folder {
