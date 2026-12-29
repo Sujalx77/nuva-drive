@@ -11,15 +11,32 @@ mod theme;
 mod thumbnails;
 
 use app::NuvaDriveApp;
-use eframe::egui::ViewportBuilder;
+use eframe::egui::{IconData, ViewportBuilder};
+
+fn load_window_icon() -> Option<IconData> {
+    let bytes = include_bytes!("../assets/nuva_icon_64.png");
+    let img = image::load_from_memory(bytes).ok()?.to_rgba8();
+    let (width, height) = img.dimensions();
+    Some(IconData {
+        rgba: img.into_raw(),
+        width,
+        height,
+    })
+}
 
 fn main() -> eframe::Result<()> {
+    let mut viewport = ViewportBuilder::default()
+        .with_title("Nuva Drive")
+        .with_inner_size([1320.0, 820.0])
+        .with_min_inner_size([900.0, 580.0])
+        .with_decorations(true);
+
+    if let Some(icon) = load_window_icon() {
+        viewport = viewport.with_icon(icon);
+    }
+
     let options = eframe::NativeOptions {
-        viewport: ViewportBuilder::default()
-            .with_title("Nuva Drive")
-            .with_inner_size([1320.0, 820.0])
-            .with_min_inner_size([900.0, 580.0])
-            .with_decorations(true), // Native OS frame with Minimize, Maximize & Close buttons
+        viewport,
         ..Default::default()
     };
 

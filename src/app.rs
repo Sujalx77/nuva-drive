@@ -66,6 +66,9 @@ pub struct NuvaDriveApp {
     anim_start: f64,
     anim_sig: (String, ViewMode, SortOrder, usize, usize),
 
+    // Brand logo texture (embedded rounded Nuva Drive icon)
+    logo_texture: Option<TextureHandle>,
+
     // Horizontal folder slider & press-and-hold select mode
     folder_scroll_x: f32,
     hold_target: Option<(usize, f64)>,
@@ -112,6 +115,15 @@ impl NuvaDriveApp {
             }
         }
 
+        let logo_texture = image::load_from_memory(include_bytes!("../assets/nuva_logo.png"))
+            .ok()
+            .map(|img| {
+                let rgba = img.to_rgba8();
+                let size = [rgba.width() as usize, rgba.height() as usize];
+                let color_image = ColorImage::from_rgba_unmultiplied(size, rgba.as_raw());
+                cc.egui_ctx.load_texture("nuva_brand_logo", color_image, TextureOptions::LINEAR)
+            });
+
         Self {
             palette,
             is_oled: false,
@@ -153,6 +165,7 @@ impl NuvaDriveApp {
             is_dragging_files: false,
             anim_start: 0.0,
             anim_sig: (String::new(), ViewMode::Grid, SortOrder::DateDesc, 0, 0),
+            logo_texture,
             folder_scroll_x: 0.0,
             hold_target: None,
             hold_triggered: false,
@@ -371,14 +384,22 @@ impl NuvaDriveApp {
             .show(ctx, |ui| {
                 let panel_rect = ui.max_rect();
 
-                // Brand row: [coral icon] nuva (bigger & bolder) / CLOUD DRIVE
+                // Brand row: embedded rounded Nuva Drive logo (no orange outline) + bold nuva
                 let (brand_rect, _) = ui.allocate_exact_size(Vec2::new(width, 92.0), Sense::hover());
                 let logo_rect = Rect::from_min_size(
                     Pos2::new(brand_rect.left() + 18.0, brand_rect.top() + 20.0),
-                    Vec2::splat(36.0),
+                    Vec2::splat(40.0),
                 );
-                ui.painter().rect_filled(logo_rect, 9.0, coral);
-                icons::draw_nuva_logo(ui.painter(), logo_rect.shrink(3.5));
+                if let Some(tex) = &self.logo_texture {
+                    ui.painter().image(
+                        tex.id(),
+                        logo_rect,
+                        Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)),
+                        Color32::WHITE,
+                    );
+                } else {
+                    icons::draw_nuva_logo(ui.painter(), logo_rect.shrink(3.5));
+                }
                 let nuva_pos = Pos2::new(logo_rect.right() + 11.0, logo_rect.center().y - 1.0);
                 // Crisp bold rendering
                 ui.painter().text(nuva_pos, Align2::LEFT_CENTER, "nuva", FontId::proportional(27.0), sb_text);
@@ -3017,14 +3038,20 @@ impl NuvaDriveApp {
                     egui::Frame::NONE
                         .fill(bg)
                         .stroke(Stroke::new(1.0, border))
-                        .corner_radius(CornerRadius::same(8))
-                        .inner_margin(Margin::symmetric(14, 9))
+                        .corner_radius(CornerRadius::same(10))
+                        .inner_margin(Margin::symmetric(18, 10))
                         .show(ui, |ui| {
-                            ui.label(
-                                RichText::new(msg)
-                                    .size(12.5)
-                                    .color(self.palette.text_primary.gamma_multiply(alpha_mul)),
-                            );
+                            ui.set_max_width(640.0);
+                            ui.horizontal(|ui| {
+                                ui.add(
+                                    egui::Label::new(
+                                        RichText::new(msg)
+                                            .size(12.5)
+                                            .color(self.palette.text_primary.gamma_multiply(alpha_mul)),
+                                    )
+                                    .wrap_mode(egui::TextWrapMode::Truncate),
+                                );
+                            });
                         });
                 });
         }
