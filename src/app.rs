@@ -181,6 +181,7 @@ impl NuvaDriveApp {
             NavView::Starred => "Starred".to_string(),
             NavView::Recent => "Recent".to_string(),
             NavView::Trash => "Trash".to_string(),
+            NavView::AllFolders => "All Folders".to_string(),
             NavView::Folder(id) => self
                 .folders
                 .iter()
@@ -316,6 +317,7 @@ impl NuvaDriveApp {
                 NavView::Starred => !f.trashed && f.starred,
                 NavView::Recent => !f.trashed,
                 NavView::Trash => f.trashed,
+                NavView::AllFolders => false,
                 NavView::Folder(id) => !f.trashed && f.folder_id == Some(id),
             })
             .filter(|f| q.is_empty() || f.name.to_lowercase().contains(&q))
@@ -415,7 +417,7 @@ impl NuvaDriveApp {
                         NavView::Starred => icons::draw_star(ui.painter(), ic, 6.2, false, col),
                         NavView::Recent => icons::draw_clock(ui.painter(), ic, 13.0, col),
                         NavView::Trash => icons::draw_trash(ui.painter(), ic, 13.0, col),
-                        NavView::Folder(_) => {}
+                        NavView::AllFolders | NavView::Folder(_) => {}
                     }
                     ui.painter().text(
                         Pos2::new(r.left() + 40.0, r.center().y),
@@ -639,6 +641,7 @@ impl NuvaDriveApp {
                     NavView::Starred => "PINNED ITEMS",
                     NavView::Recent => "RECENTLY OPENED",
                     NavView::Trash => "TRASH",
+                    NavView::AllFolders => "ALL TELEGRAM FOLDERS",
                     NavView::Folder(_) => "TELEGRAM FOLDER",
                 };
                 ui.painter().text(
@@ -1152,6 +1155,10 @@ impl NuvaDriveApp {
                             ui.horizontal(|ui| {
                                 ui.add_space(pad);
                                 ui.label(RichText::new("Folders").size(11.0).color(p.text_muted));
+                                ui.add_space(8.0);
+                                if ui.link(RichText::new("View all →").size(11.0).color(p.accent_text)).clicked() {
+                                    self.active_nav = NavView::AllFolders;
+                                }
                                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                                     ui.add_space(pad);
                                     if ui.small_button("›").clicked() {
@@ -1211,10 +1218,22 @@ impl NuvaDriveApp {
                                         22.0,
                                         p.accent,
                                     );
-                                    ui.painter().text(
+                                    let right_pad = if folder.shared { 46.0 } else { 12.0 };
+                                    let text_clip = Rect::from_min_max(
+                                        Pos2::new(fr.left() + 48.0, fr.top()),
+                                        Pos2::new(fr.right() - right_pad, fr.bottom()),
+                                    );
+                                    let display_name = if folder.name.chars().count() > 20 {
+                                        let mut s: String = folder.name.chars().take(19).collect();
+                                        s.push('…');
+                                        s
+                                    } else {
+                                        folder.name.clone()
+                                    };
+                                    ui.painter().with_clip_rect(text_clip).text(
                                         Pos2::new(fr.left() + 48.0, fr.center().y - 8.0),
                                         Align2::LEFT_CENTER,
-                                        &folder.name,
+                                        display_name,
                                         FontId::proportional(13.0),
                                         p.text_primary,
                                     );
@@ -1284,7 +1303,68 @@ impl NuvaDriveApp {
                         let mut restore_id = None;
                         let mut download_id = None;
 
-                        if visible.is_empty() {
+                        if self.active_nav == NavView::AllFolders {
+                            ui.horizontal(|ui| {
+                                ui.add_space(pad);
+                                if ui.button("← Back to Drive").clicked() {
+                                    self.active_nav = NavView::MyStorage;
+                                }
+                                ui.add_space(8.0);
+                                ui.label(RichText::new(format!("{} folders", self.folders.len())).size(12.0).color(p.text_muted));
+                            });
+                            ui.add_space(14.0);
+                            let q = self.search_query.trim().to_lowercase();
+                            let filtered: Vec<FolderItem> = self
+                                .folders
+                                .iter()
+                                .filter(|f| q.is_empty() || f.name.to_lowercase().contains(&q))
+                                .cloned()
+                                .collect();
+                            let avail_w = (area.width() - pad * 2.0).max(260.0);
+                            let gap = 14.0;
+                            let cols = if avail_w >= 960.0 { 4 } else if avail_w >= 680.0 { 3 } else { 2 };
+                            let fw = (avail_w - gap * (cols as f32 - 1.0)) / cols as f32;
+                            let rows = (filtered.len() + cols - 1) / cols;
+                            let mut open_from_all = None;
+                            for row in 0..rows {
+                                ui.horizontal(|ui| {
+                                    ui.add_space(pad);
+                                    for col in 0..cols {
+                                        let idx = row * cols + col;
+                                        if idx >= filtered.len() {
+                                            break;
+                                        }
+                                        let folder = &filtered[idx];
+                                        let (fr, fresp) = ui.allocate_exact_size(Vec2::new(fw, 60.0), Sense::click());
+                                        ui.painter().rect_filled(fr, 10.0, if fresp.hovered() { p.card_hover_bg } else { p.card_bg });
+                                        ui.painter().rect_stroke(fr, 10.0, Stroke::new(1.0, if fresp.hovered() { p.accent.gamma_multiply(0.6) } else { p.border_card }), egui::StrokeKind::Inside);
+                                        icons::draw_folder_filled(ui.painter(), Pos2::new(fr.left() + 26.0, fr.center().y), 22.0, p.accent);
+                                        let text_clip = Rect::from_min_max(Pos2::new(fr.left() + 48.0, fr.top()), Pos2::new(fr.right() - 12.0, fr.bottom()));
+                                        let display_name = if folder.name.chars().count() > 22 {
+                                            let mut s: String = folder.name.chars().take(21).collect();
+                                            s.push('…');
+                                            s
+                                        } else {
+                                            folder.name.clone()
+                                        };
+                                        ui.painter().with_clip_rect(text_clip).text(Pos2::new(fr.left() + 48.0, fr.center().y - 8.0), Align2::LEFT_CENTER, display_name, FontId::proportional(13.0), p.text_primary);
+                                        let cnt = self.folder_file_count(folder.id);
+                                        ui.painter().text(Pos2::new(fr.left() + 48.0, fr.center().y + 10.0), Align2::LEFT_CENTER, format!("{cnt} items"), FontId::proportional(10.8), p.text_muted);
+                                        if fresp.clicked() {
+                                            open_from_all = Some(folder.id);
+                                        }
+                                        if col + 1 < cols {
+                                            ui.add_space(gap - ui.spacing().item_spacing.x);
+                                        }
+                                    }
+                                });
+                                ui.add_space(gap - ui.spacing().item_spacing.y);
+                            }
+                            if let Some(id) = open_from_all {
+                                self.active_nav = NavView::Folder(id);
+                                self.selected_ids.clear();
+                            }
+                        } else if visible.is_empty() {
                             // Relay signature editorial empty state card
                             ui.add_space(18.0);
                             let card_w = (area.width() - pad * 2.0).max(320.0);

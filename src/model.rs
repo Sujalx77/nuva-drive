@@ -7,6 +7,7 @@ pub enum NavView {
     Starred,
     Recent,
     Trash,
+    AllFolders,
     Folder(usize),
 }
 
