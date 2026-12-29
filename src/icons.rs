@@ -39,23 +39,6 @@ pub fn draw_folder_filled(painter: &Painter, center: Pos2, size: f32, color: Col
     let body = Rect::from_min_size(Pos2::new(l, t + h * 0.18), Vec2::new(w, h * 0.82));
     painter.rect_filled(body, 2.5, color);
 }
-
-pub fn draw_folder_outline(painter: &Painter, center: Pos2, size: f32, color: Color32) {
-    let w = size;
-    let h = size * 0.76;
-    let l = center.x - w * 0.5;
-    let t = center.y - h * 0.5;
-    let pts = vec![
-        Pos2::new(l, t + h * 0.1),
-        Pos2::new(l + w * 0.38, t + h * 0.1),
-        Pos2::new(l + w * 0.5, t + h * 0.28),
-        Pos2::new(l + w, t + h * 0.28),
-        Pos2::new(l + w, t + h),
-        Pos2::new(l, t + h),
-    ];
-    painter.add(egui::Shape::closed_line(pts, Stroke::new(1.3, color)));
-}
-
 pub fn draw_star(painter: &Painter, center: Pos2, outer_r: f32, filled: bool, color: Color32) {
     let mut pts = Vec::with_capacity(10);
     let inner_r = outer_r * 0.44;
@@ -78,28 +61,6 @@ pub fn draw_clock(painter: &Painter, center: Pos2, size: f32, color: Color32) {
     painter.line_segment([center, Pos2::new(center.x, center.y - r * 0.58)], stroke);
     painter.line_segment([center, Pos2::new(center.x + r * 0.45, center.y + r * 0.12)], stroke);
 }
-
-pub fn draw_trash(painter: &Painter, center: Pos2, size: f32, color: Color32) {
-    let w = size * 0.68;
-    let h = size * 0.78;
-    let l = center.x - w * 0.5;
-    let t = center.y - h * 0.5;
-    let stroke = Stroke::new(1.25, color);
-    // Lid
-    painter.line_segment([Pos2::new(l - 2.0, t + 2.0), Pos2::new(l + w + 2.0, t + 2.0)], stroke);
-    painter.line_segment(
-        [Pos2::new(center.x - 2.5, t - 1.0), Pos2::new(center.x + 2.5, t - 1.0)],
-        stroke,
-    );
-    // Can
-    painter.rect_stroke(
-        Rect::from_min_max(Pos2::new(l + 1.0, t + 4.0), Pos2::new(l + w - 1.0, t + h)),
-        1.5,
-        stroke,
-        egui::StrokeKind::Inside,
-    );
-}
-
 pub fn draw_search(painter: &Painter, center: Pos2, size: f32, color: Color32) {
     let r = size * 0.32;
     let c = Pos2::new(center.x - size * 0.08, center.y - size * 0.08);

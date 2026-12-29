@@ -1,9 +1,10 @@
 use eframe::egui::{self, Color32, CornerRadius, Stroke, Vec2};
 
-/// Dynamic palette supporting OLED Pure Black (default) and Clean White light theme.
+/// Dynamic palette. Cool graphite shell with a single copper accent.
 #[derive(Clone, Copy)]
 pub struct Palette {
     pub is_dark: bool,
+    // Main canvas surfaces
     pub sidebar_bg: Color32,
     pub header_bg: Color32,
     pub canvas_bg: Color32,
@@ -22,80 +23,93 @@ pub struct Palette {
 
     pub accent: Color32,
     pub accent_hover: Color32,
+    /// Secondary highlight used for gradient corners and glow accents.
+    pub accent_secondary: Color32,
     pub accent_soft_bg: Color32,
     pub accent_soft_border: Color32,
     pub accent_text: Color32,
 
     pub success: Color32,
     pub star_gold: Color32,
-    #[allow(dead_code)]
-    pub danger_text: Color32,
+
+    // Sidebar-specific (unified shell: same ramp as the main surface)
+    pub sidebar_text_primary: Color32,
+    pub sidebar_text_muted: Color32,
+    pub sidebar_accent_text: Color32,
 }
 
 impl Palette {
-    pub const SIDEBAR_WIDTH: f32 = 228.0;
-    pub const HEADER_HEIGHT: f32 = 64.0;
     pub const CARD_RADIUS: f32 = 10.0;
 
-    pub fn oled_black() -> Self {
-        Self {
-            is_dark: true,
-            sidebar_bg: Color32::from_rgb(7, 9, 12),
-            header_bg: Color32::from_rgb(5, 7, 9),
-            canvas_bg: Color32::from_rgb(0, 0, 0),
-            card_bg: Color32::from_rgb(12, 15, 20),
-            card_hover_bg: Color32::from_rgb(19, 24, 31),
-            input_bg: Color32::from_rgb(12, 15, 20),
-            modal_bg: Color32::from_rgb(12, 16, 22),
-
-            border_subtle: Color32::from_rgb(20, 25, 32),
-            border_card: Color32::from_rgb(28, 34, 43),
-            border_strong: Color32::from_rgb(44, 54, 68),
-
-            text_primary: Color32::from_rgb(240, 244, 248),
-            text_secondary: Color32::from_rgb(142, 152, 168),
-            text_muted: Color32::from_rgb(92, 102, 118),
-
-            accent: Color32::from_rgb(38, 152, 232),
-            accent_hover: Color32::from_rgb(58, 168, 244),
-            accent_soft_bg: Color32::from_rgb(13, 31, 46),
-            accent_soft_border: Color32::from_rgb(26, 62, 92),
-            accent_text: Color32::from_rgb(66, 174, 248),
-
-            success: Color32::from_rgb(46, 204, 113),
-            star_gold: Color32::from_rgb(245, 182, 42),
-            danger_text: Color32::from_rgb(242, 102, 112),
-        }
-    }
-
+    /// Light theme: warm stone canvas, rust accent.
     pub fn light_white() -> Self {
         Self {
             is_dark: false,
-            sidebar_bg: Color32::from_rgb(246, 248, 251),
+            sidebar_bg: Color32::from_rgb(247, 246, 243),
             header_bg: Color32::from_rgb(255, 255, 255),
-            canvas_bg: Color32::from_rgb(255, 255, 255),
-            card_bg: Color32::from_rgb(247, 249, 252),
-            card_hover_bg: Color32::from_rgb(236, 241, 248),
-            input_bg: Color32::from_rgb(244, 246, 250),
+            canvas_bg: Color32::from_rgb(247, 246, 243),
+            card_bg: Color32::from_rgb(255, 255, 255),
+            card_hover_bg: Color32::from_rgb(240, 239, 235),
+            input_bg: Color32::from_rgb(255, 255, 255),
             modal_bg: Color32::from_rgb(255, 255, 255),
 
-            border_subtle: Color32::from_rgb(228, 233, 240),
-            border_card: Color32::from_rgb(214, 222, 232),
-            border_strong: Color32::from_rgb(184, 196, 212),
+            border_subtle: Color32::from_rgb(227, 225, 220),
+            border_card: Color32::from_rgb(216, 213, 206),
+            border_strong: Color32::from_rgb(194, 190, 180),
 
-            text_primary: Color32::from_rgb(16, 22, 32),
-            text_secondary: Color32::from_rgb(72, 84, 102),
-            text_muted: Color32::from_rgb(118, 130, 148),
+            text_primary: Color32::from_rgb(26, 25, 22),
+            text_secondary: Color32::from_rgb(90, 87, 80),
+            text_muted: Color32::from_rgb(138, 134, 126),
 
-            accent: Color32::from_rgb(24, 132, 220),
-            accent_hover: Color32::from_rgb(16, 114, 198),
-            accent_soft_bg: Color32::from_rgb(226, 240, 254),
-            accent_soft_border: Color32::from_rgb(168, 208, 246),
-            accent_text: Color32::from_rgb(18, 112, 196),
+            accent: Color32::from_rgb(181, 74, 43),
+            accent_hover: Color32::from_rgb(154, 62, 36),
+            accent_secondary: Color32::from_rgb(212, 160, 144),
+            accent_soft_bg: Color32::from_rgb(245, 232, 228),
+            accent_soft_border: Color32::from_rgb(224, 196, 188),
+            accent_text: Color32::from_rgb(154, 62, 36),
 
-            success: Color32::from_rgb(22, 163, 74),
-            star_gold: Color32::from_rgb(217, 144, 16),
-            danger_text: Color32::from_rgb(210, 54, 68),
+            success: Color32::from_rgb(74, 122, 90),
+            star_gold: Color32::from_rgb(168, 122, 42),
+
+            sidebar_text_primary: Color32::from_rgb(26, 25, 22),
+            sidebar_text_muted: Color32::from_rgb(138, 134, 126),
+            sidebar_accent_text: Color32::from_rgb(181, 74, 43),
+        }
+    }
+
+    /// Dark theme: cool graphite, copper accent.
+    pub fn oled_black() -> Self {
+        Self {
+            is_dark: true,
+            sidebar_bg: Color32::from_rgb(14, 15, 18),
+            header_bg: Color32::from_rgb(18, 19, 23),
+            canvas_bg: Color32::from_rgb(14, 15, 18),
+            card_bg: Color32::from_rgb(22, 23, 28),
+            card_hover_bg: Color32::from_rgb(30, 32, 38),
+            input_bg: Color32::from_rgb(22, 23, 28),
+            modal_bg: Color32::from_rgb(22, 23, 28),
+
+            border_subtle: Color32::from_rgb(35, 37, 43),
+            border_card: Color32::from_rgb(44, 46, 54),
+            border_strong: Color32::from_rgb(58, 62, 72),
+
+            text_primary: Color32::from_rgb(230, 231, 234),
+            text_secondary: Color32::from_rgb(154, 157, 163),
+            text_muted: Color32::from_rgb(94, 97, 104),
+
+            accent: Color32::from_rgb(212, 112, 79),
+            accent_hover: Color32::from_rgb(184, 90, 58),
+            accent_secondary: Color32::from_rgb(232, 160, 128),
+            accent_soft_bg: Color32::from_rgb(42, 31, 26),
+            accent_soft_border: Color32::from_rgb(74, 50, 40),
+            accent_text: Color32::from_rgb(232, 160, 128),
+
+            success: Color32::from_rgb(107, 154, 122),
+            star_gold: Color32::from_rgb(212, 160, 80),
+
+            sidebar_text_primary: Color32::from_rgb(230, 231, 234),
+            sidebar_text_muted: Color32::from_rgb(94, 97, 104),
+            sidebar_accent_text: Color32::from_rgb(212, 112, 79),
         }
     }
 }
@@ -113,7 +127,7 @@ pub fn apply_theme(ctx: &egui::Context, p: Palette) {
     visuals.extreme_bg_color = p.input_bg;
     visuals.faint_bg_color = p.card_bg;
     visuals.window_stroke = Stroke::new(1.0, p.border_strong);
-    visuals.window_corner_radius = CornerRadius::same(10);
+    visuals.window_corner_radius = CornerRadius::same(8);
 
     visuals.selection.bg_fill = p.accent_soft_bg;
     visuals.selection.stroke = Stroke::new(1.0, p.accent);
@@ -139,7 +153,7 @@ pub fn apply_theme(ctx: &egui::Context, p: Palette) {
 
     style.visuals = visuals;
     style.spacing.item_spacing = Vec2::new(8.0, 6.0);
-    style.spacing.scroll.bar_width = 5.0;
+    style.spacing.scroll.bar_width = 6.0;
     style.spacing.scroll.floating = true;
 
     ctx.set_style(style);

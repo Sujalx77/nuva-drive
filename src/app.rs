@@ -1,6 +1,8 @@
 use crate::icons;
 use crate::model::{format_bytes, FileEntry, FolderItem, NavView, SortOrder, ViewMode};
 use crate::motion;
+use crate::persistence;
+use crate::providers::{ProviderRegistry, ProviderStatus};
 use crate::theme::{apply_theme, Palette};
 use crate::thumbnails::{make_sample_texture, SampleArt};
 use eframe::egui::{
@@ -17,7 +19,6 @@ pub struct NuvaDriveApp {
     folders: Vec<FolderItem>,
     files: Vec<FileEntry>,
     active_nav: NavView,
-    folders_expanded: bool,
     next_folder_id: usize,
     next_file_id: usize,
     open_counter: u64,
@@ -27,11 +28,11 @@ pub struct NuvaDriveApp {
     focus_search: bool,
     sort_order: SortOrder,
     view_mode: ViewMode,
+    media_filter: usize,
     selected_ids: HashSet<usize>,
     show_info_panel: bool,
 
     // Popups & Modals
-    show_new_menu: bool,
     show_sort_menu: bool,
     show_create_folder: bool,
     new_folder_name: String,
@@ -44,12 +45,18 @@ pub struct NuvaDriveApp {
     show_get_started: bool,
 
     // Storage metrics
-    storage_quota_bytes: u64,
     base_used_bytes: u64,
+
+    // Multi-cloud provider registry & local Telegram API config
+    providers: ProviderRegistry,
 
     // Status toast & drag state
     toast: Option<(String, f64)>,
     is_dragging_files: bool,
+
+    // Motion: staggered content entrance
+    anim_start: f64,
+    anim_sig: (String, ViewMode, SortOrder, usize, usize),
 }
 
 impl NuvaDriveApp {
@@ -161,14 +168,13 @@ impl NuvaDriveApp {
             folders,
             files,
             active_nav: NavView::MyStorage,
-            folders_expanded: true,
             search_query: String::new(),
             focus_search: false,
             sort_order: SortOrder::DateDesc,
             view_mode: ViewMode::Grid,
+            media_filter: 0,
             selected_ids: HashSet::new(),
             show_info_panel: false,
-            show_new_menu: false,
             show_sort_menu: false,
             show_create_folder: false,
             new_folder_name: String::new(),
@@ -179,11 +185,19 @@ impl NuvaDriveApp {
             show_security_modal: false,
             show_account_modal: false,
             show_get_started: false,
-            storage_quota_bytes: 0, // Unlimited Telegram Cloud storage
             base_used_bytes: 116_600_000, // Brings initial total to ~157.4 MB
+            providers: ProviderRegistry::new(persistence::load_telegram_config()),
             toast: None,
             is_dragging_files: false,
+            anim_start: 0.0,
+            anim_sig: (String::new(), ViewMode::Grid, SortOrder::DateDesc, 0, 0),
         }
+    }
+
+    /// Staggered entrance progress for the item at `index` (0 = hidden, 1 = shown).
+    fn anim_item_t(&self, now: f64, index: usize) -> f32 {
+        let local = ((now - self.anim_start) as f32 - index as f32 * 0.035) / 0.32;
+        motion::ease_out_expo(local.clamp(0.0, 1.0))
     }
 
     fn total_used_bytes(&self) -> u64 {
@@ -296,43 +310,6 @@ impl NuvaDriveApp {
         }
     }
 
-    fn pick_upload_folder(&mut self, ctx: &egui::Context) {
-        if let Some(folder_path) = rfd::FileDialog::new().pick_folder() {
-            let name = folder_path
-                .file_name()
-                .and_then(|s| s.to_str())
-                .unwrap_or("New Folder")
-                .to_string();
-            let folder_id = self.next_folder_id;
-            self.next_folder_id += 1;
-            let mut count = 0usize;
-            if let Ok(entries) = std::fs::read_dir(&folder_path) {
-                for entry in entries.flatten() {
-                    let p = entry.path();
-                    if p.is_file() {
-                        self.add_local_file(ctx, Some(folder_id), p);
-                        count += 1;
-                    }
-                }
-            }
-            let total_size: u64 = self
-                .files
-                .iter()
-                .filter(|f| f.folder_id == Some(folder_id))
-                .map(|f| f.size_bytes)
-                .sum();
-            self.folders.push(FolderItem {
-                id: folder_id,
-                name: name.clone(),
-                display_count_hint: count,
-                display_size_hint: total_size,
-                shared: false,
-            });
-            self.active_nav = NavView::Folder(folder_id);
-            self.set_toast(ctx, format!("Imported '{name}' ({count} files)"));
-        }
-    }
-
     fn handle_dropped_files(&mut self, ctx: &egui::Context) {
         let (hovered, dropped) = ctx.input(|i| {
             (!i.raw.hovered_files.is_empty(), i.raw.dropped_files.clone())
@@ -368,6 +345,11 @@ impl NuvaDriveApp {
                 NavView::Folder(id) => !f.trashed && f.folder_id == Some(id),
             })
             .filter(|f| q.is_empty() || f.name.to_lowercase().contains(&q))
+            .filter(|f| match self.media_filter {
+                1 => f.ext_badge == "PNG" || f.ext_badge == "JPG" || f.ext_badge == "JPEG" || f.ext_badge == "WEBP",
+                2 => f.is_video(),
+                _ => true,
+            })
             .cloned()
             .collect();
 
@@ -382,407 +364,6 @@ impl NuvaDriveApp {
             }
         }
         out
-    }
-
-    fn draw_sidebar(&mut self, ctx: &egui::Context) {
-        let p = self.palette;
-        let width = Palette::SIDEBAR_WIDTH;
-
-        egui::SidePanel::left("nuva_sidebar")
-            .exact_width(width)
-            .resizable(false)
-            .frame(egui::Frame::NONE.fill(p.sidebar_bg))
-            .show(ctx, |ui| {
-                let panel_rect = ui.max_rect();
-                ui.painter().line_segment(
-                    [panel_rect.right_top(), panel_rect.right_bottom()],
-                    Stroke::new(1.0, p.border_subtle),
-                );
-
-                // Brand header row: [plane icon] Nuva Drive [Cloud]
-                let (brand_rect, _) =
-                    ui.allocate_exact_size(Vec2::new(width, 58.0), Sense::hover());
-                let logo_rect = Rect::from_min_size(
-                    Pos2::new(brand_rect.left() + 14.0, brand_rect.center().y - 14.0),
-                    Vec2::splat(28.0),
-                );
-                icons::draw_nuva_logo(ui.painter(), logo_rect);
-                ui.painter().text(
-                    Pos2::new(logo_rect.right() + 9.0, brand_rect.center().y),
-                    Align2::LEFT_CENTER,
-                    "Nuva Drive",
-                    FontId::proportional(15.5),
-                    p.text_primary,
-                );
-                let pill_rect = Rect::from_min_size(
-                    Pos2::new(logo_rect.right() + 92.0, brand_rect.center().y - 9.0),
-                    Vec2::new(40.0, 18.0),
-                );
-                ui.painter().rect_filled(pill_rect, 5.0, p.card_bg);
-                ui.painter().rect_stroke(
-                    pill_rect,
-                    5.0,
-                    Stroke::new(1.0, p.border_card),
-                    egui::StrokeKind::Inside,
-                );
-                ui.painter().text(
-                    pill_rect.center(),
-                    Align2::CENTER_CENTER,
-                    "Cloud",
-                    FontId::proportional(10.0),
-                    p.text_secondary,
-                );
-
-                // + New primary button
-                let (new_area, _) = ui.allocate_exact_size(Vec2::new(width, 46.0), Sense::hover());
-                let new_btn_rect = Rect::from_min_size(
-                    Pos2::new(new_area.left() + 12.0, new_area.top() + 2.0),
-                    Vec2::new(width - 24.0, 36.0),
-                );
-                let new_resp = ui.interact(new_btn_rect, Id::new("btn_new"), Sense::click());
-                let new_hover = motion::smooth_hover(ctx, Id::new("btn_new_anim"), new_resp.hovered(), 0.14);
-                let new_color = Color32::from_rgb(
-                    (p.accent.r() as f32 + (p.accent_hover.r() as f32 - p.accent.r() as f32) * new_hover) as u8,
-                    (p.accent.g() as f32 + (p.accent_hover.g() as f32 - p.accent.g() as f32) * new_hover) as u8,
-                    (p.accent.b() as f32 + (p.accent_hover.b() as f32 - p.accent.b() as f32) * new_hover) as u8,
-                );
-                ui.painter().rect_filled(new_btn_rect, 8.0, new_color);
-                let now_time = ctx.input(|i| i.time);
-                motion::draw_shimmer_sweep(ui.painter(), new_btn_rect, now_time, 4.2, 58);
-                ui.painter().text(
-                    new_btn_rect.center(),
-                    Align2::CENTER_CENTER,
-                    "+  New",
-                    FontId::proportional(13.5),
-                    Color32::WHITE,
-                );
-                if new_resp.clicked() {
-                    self.show_new_menu = !self.show_new_menu;
-                }
-
-                // + New dropdown popup
-                if self.show_new_menu {
-                    egui::Area::new(Id::new("new_menu_popup"))
-                        .fixed_pos(Pos2::new(new_btn_rect.left(), new_btn_rect.bottom() + 6.0))
-                        .order(egui::Order::Foreground)
-                        .show(ctx, |ui| {
-                            egui::Frame::NONE
-                                .fill(p.modal_bg)
-                                .stroke(Stroke::new(1.0, p.border_strong))
-                                .corner_radius(CornerRadius::same(8))
-                                .inner_margin(Margin::same(6))
-                                .show(ui, |ui| {
-                                    ui.set_min_width(width - 36.0);
-                                    if ui.button("  Upload Files…").clicked() {
-                                        self.show_new_menu = false;
-                                        self.pick_upload_files(ctx);
-                                    }
-                                    if ui.button("  Upload Folder…").clicked() {
-                                        self.show_new_menu = false;
-                                        self.pick_upload_folder(ctx);
-                                    }
-                                    ui.separator();
-                                    if ui.button("  New Folder…").clicked() {
-                                        self.show_new_menu = false;
-                                        self.new_folder_name.clear();
-                                        self.show_create_folder = true;
-                                    }
-                                });
-                        });
-                }
-
-                ui.add_space(6.0);
-
-                // Primary navigation items
-                let nav_items: [(NavView, &str); 4] = [
-                    (NavView::MyStorage, "My Storage"),
-                    (NavView::Starred, "Starred"),
-                    (NavView::Recent, "Recent"),
-                    (NavView::Trash, "Trash"),
-                ];
-                for (nav, label) in nav_items {
-                    let active = self.active_nav == nav;
-                    let (outer, resp) =
-                        ui.allocate_exact_size(Vec2::new(width, 35.0), Sense::click());
-                    let r = outer.shrink2(Vec2::new(10.0, 2.0));
-                    if active {
-                        ui.painter().rect_filled(r, 7.0, p.accent_soft_bg);
-                        ui.painter().rect_stroke(
-                            r,
-                            7.0,
-                            Stroke::new(1.0, p.accent_soft_border),
-                            egui::StrokeKind::Inside,
-                        );
-                    } else if resp.hovered() {
-                        ui.painter().rect_filled(r, 7.0, p.card_hover_bg);
-                    }
-                    let icon_col = if active { p.accent_text } else { p.text_secondary };
-                    let text_col = if active { p.text_primary } else { p.text_secondary };
-                    let ip = Pos2::new(r.left() + 18.0, r.center().y);
-                    match nav {
-                        NavView::MyStorage => icons::draw_folder_filled(ui.painter(), ip, 14.5, icon_col),
-                        NavView::Starred => icons::draw_star(ui.painter(), ip, 6.8, false, icon_col),
-                        NavView::Recent => icons::draw_clock(ui.painter(), ip, 13.5, icon_col),
-                        NavView::Trash => icons::draw_trash(ui.painter(), ip, 13.5, icon_col),
-                        NavView::Folder(_) => {}
-                    }
-                    ui.painter().text(
-                        Pos2::new(r.left() + 36.0, r.center().y),
-                        Align2::LEFT_CENTER,
-                        label,
-                        FontId::proportional(13.0),
-                        text_col,
-                    );
-                    if resp.clicked() {
-                        self.active_nav = nav;
-                        self.selected_ids.clear();
-                    }
-                }
-
-                ui.add_space(10.0);
-                // Divider above FOLDERS
-                let (div_r, _) = ui.allocate_exact_size(Vec2::new(width, 1.0), Sense::hover());
-                ui.painter().line_segment(
-                    [
-                        Pos2::new(div_r.left() + 14.0, div_r.center().y),
-                        Pos2::new(div_r.right() - 14.0, div_r.center().y),
-                    ],
-                    Stroke::new(1.0, p.border_subtle),
-                );
-                ui.add_space(6.0);
-
-                // FOLDERS header row with collapse chevron & + button
-                let (fh_rect, _) = ui.allocate_exact_size(Vec2::new(width, 28.0), Sense::hover());
-                ui.painter().text(
-                    Pos2::new(fh_rect.left() + 16.0, fh_rect.center().y),
-                    Align2::LEFT_CENTER,
-                    "FOLDERS",
-                    FontId::proportional(10.0),
-                    p.text_muted,
-                );
-                let plus_rect = Rect::from_center_size(
-                    Pos2::new(fh_rect.right() - 20.0, fh_rect.center().y),
-                    Vec2::splat(20.0),
-                );
-                let plus_resp = ui.interact(plus_rect, Id::new("sb_add_folder"), Sense::click());
-                if plus_resp.hovered() {
-                    ui.painter().rect_filled(plus_rect, 4.0, p.card_hover_bg);
-                }
-                ui.painter().text(
-                    plus_rect.center(),
-                    Align2::CENTER_CENTER,
-                    "+",
-                    FontId::proportional(14.5),
-                    p.text_secondary,
-                );
-                if plus_resp.clicked() {
-                    self.new_folder_name.clear();
-                    self.show_create_folder = true;
-                }
-
-                let chev_rect = Rect::from_center_size(
-                    Pos2::new(plus_rect.left() - 14.0, fh_rect.center().y),
-                    Vec2::splat(20.0),
-                );
-                let chev_resp = ui.interact(chev_rect, Id::new("sb_toggle_folders"), Sense::click());
-                if chev_resp.hovered() {
-                    ui.painter().rect_filled(chev_rect, 4.0, p.card_hover_bg);
-                }
-                ui.painter().text(
-                    chev_rect.center(),
-                    Align2::CENTER_CENTER,
-                    if self.folders_expanded { "⌄" } else { "›" },
-                    FontId::proportional(13.0),
-                    p.text_secondary,
-                );
-                if chev_resp.clicked() {
-                    self.folders_expanded = !self.folders_expanded;
-                }
-
-                // Footer strictly reserved at bottom so nothing overlaps
-                let footer_h = 152.0;
-                let list_h = (ui.available_height() - footer_h).max(20.0);
-
-                ui.allocate_ui_with_layout(
-                    Vec2::new(width, list_h),
-                    Layout::top_down(Align::Min),
-                    |ui| {
-                        if self.folders_expanded {
-                            ScrollArea::vertical()
-                                .id_salt("nuva_folder_scroll")
-                                .max_height(list_h)
-                                .auto_shrink([false, false])
-                                .show(ui, |ui| {
-                                    let mut open_id = None;
-                                    let mut del_id = None;
-                                    for folder in &self.folders {
-                                        let active = self.active_nav == NavView::Folder(folder.id);
-                                        let (outer, resp) = ui.allocate_exact_size(
-                                            Vec2::new(width, 31.0),
-                                            Sense::click(),
-                                        );
-                                        let r = outer.shrink2(Vec2::new(10.0, 1.5));
-                                        if active {
-                                            ui.painter().rect_filled(r, 6.0, p.accent_soft_bg);
-                                        } else if resp.hovered() {
-                                            ui.painter().rect_filled(r, 6.0, p.card_hover_bg);
-                                        }
-                                        icons::draw_folder_outline(
-                                            ui.painter(),
-                                            Pos2::new(r.left() + 18.0, r.center().y),
-                                            13.0,
-                                            if active { p.accent_text } else { p.text_secondary },
-                                        );
-                                        ui.painter().text(
-                                            Pos2::new(r.left() + 34.0, r.center().y),
-                                            Align2::LEFT_CENTER,
-                                            &folder.name,
-                                            FontId::proportional(12.5),
-                                            if active { p.text_primary } else { p.text_secondary },
-                                        );
-                                        let live_cnt = self.folder_file_count(folder.id);
-                                        let shown_cnt = if live_cnt > 0 { live_cnt } else { folder.display_count_hint };
-                                        ui.painter().text(
-                                            Pos2::new(r.right() - 10.0, r.center().y),
-                                            Align2::RIGHT_CENTER,
-                                            format!("{shown_cnt} files"),
-                                            FontId::proportional(10.5),
-                                            p.text_muted,
-                                        );
-                                        if resp.clicked() {
-                                            open_id = Some(folder.id);
-                                        }
-                                        resp.context_menu(|ui| {
-                                            if ui.button("Delete Folder").clicked() {
-                                                del_id = Some(folder.id);
-                                                ui.close_menu();
-                                            }
-                                        });
-                                    }
-                                    if let Some(id) = open_id {
-                                        self.active_nav = NavView::Folder(id);
-                                        self.selected_ids.clear();
-                                    }
-                                    if let Some(id) = del_id {
-                                        self.folders.retain(|f| f.id != id);
-                                        for f in &mut self.files {
-                                            if f.folder_id == Some(id) {
-                                                f.folder_id = None;
-                                                f.trashed = true;
-                                            }
-                                        }
-                                        if self.active_nav == NavView::Folder(id) {
-                                            self.active_nav = NavView::MyStorage;
-                                        }
-                                        self.set_toast(ctx, "Folder moved to Trash");
-                                    }
-                                });
-                        }
-                    },
-                );
-
-                // Opaque bottom footer (Storage card + status row)
-                let footer_rect = Rect::from_min_max(
-                    Pos2::new(panel_rect.left(), panel_rect.bottom() - footer_h),
-                    panel_rect.right_bottom(),
-                );
-                ui.painter().rect_filled(footer_rect, 0.0, p.sidebar_bg);
-                ui.painter().line_segment(
-                    [footer_rect.left_top(), footer_rect.right_top()],
-                    Stroke::new(1.0, p.border_subtle),
-                );
-
-                // Storage card
-                let card_rect = Rect::from_min_size(
-                    Pos2::new(footer_rect.left() + 12.0, footer_rect.top() + 12.0),
-                    Vec2::new(width - 24.0, 74.0),
-                );
-                ui.painter().rect_filled(card_rect, 8.0, p.card_bg);
-                ui.painter().rect_stroke(
-                    card_rect,
-                    8.0,
-                    Stroke::new(1.0, p.border_card),
-                    egui::StrokeKind::Inside,
-                );
-                let used = self.total_used_bytes();
-                ui.painter().text(
-                    Pos2::new(card_rect.left() + 12.0, card_rect.top() + 18.0),
-                    Align2::LEFT_CENTER,
-                    format!("{} used · Unlimited", format_bytes(used)),
-                    FontId::proportional(10.8),
-                    p.text_secondary,
-                );
-                let bar = Rect::from_min_size(
-                    Pos2::new(card_rect.left() + 12.0, card_rect.top() + 34.0),
-                    Vec2::new(card_rect.width() - 24.0, 4.0),
-                );
-                ui.painter().rect_filled(bar, 2.0, p.border_strong);
-                // Smooth subtle active fill representing Unlimited Telegram Cloud
-                let frac = if self.storage_quota_bytes == 0 {
-                    0.18
-                } else {
-                    (used as f32 / self.storage_quota_bytes as f32).clamp(0.03, 1.0)
-                };
-                let fill_bar = Rect::from_min_size(bar.min, Vec2::new(bar.width() * frac, bar.height()));
-                ui.painter().rect_filled(fill_bar, 2.0, p.accent);
-                let now_time = ctx.input(|i| i.time);
-                motion::draw_shimmer_sweep(ui.painter(), bar, now_time, 3.6, 48);
-                ui.painter().text(
-                    Pos2::new(card_rect.right() - 12.0, card_rect.top() + 56.0),
-                    Align2::RIGHT_CENTER,
-                    "∞ Telegram",
-                    FontId::proportional(10.2),
-                    p.text_muted,
-                );
-                let opts_rect = Rect::from_min_size(
-                    Pos2::new(card_rect.left() + 10.0, card_rect.top() + 46.0),
-                    Vec2::new(110.0, 20.0),
-                );
-                let opts_resp = ui.interact(opts_rect, Id::new("storage_opts"), Sense::click());
-                ui.painter().text(
-                    Pos2::new(opts_rect.left() + 2.0, opts_rect.center().y),
-                    Align2::LEFT_CENTER,
-                    "Storage options",
-                    FontId::proportional(11.0),
-                    if opts_resp.hovered() { p.accent_hover } else { p.accent_text },
-                );
-                if opts_resp.clicked() {
-                    self.show_storage_modal = true;
-                }
-
-                // Bottom status & Get Started with animated breathing dot
-                let status_y = card_rect.bottom() + 22.0;
-                motion::draw_breathing_dot(
-                    ui.painter(),
-                    Pos2::new(footer_rect.left() + 18.0, status_y),
-                    3.2,
-                    p.success,
-                    now_time,
-                );
-                ui.painter().text(
-                    Pos2::new(footer_rect.left() + 27.0, status_y),
-                    Align2::LEFT_CENTER,
-                    "Telegram Connected · Private & Secure",
-                    FontId::proportional(10.0),
-                    p.text_muted,
-                );
-
-                let gs_rect = Rect::from_min_size(
-                    Pos2::new(footer_rect.right() - 92.0, status_y + 10.0),
-                    Vec2::new(80.0, 22.0),
-                );
-                let gs_resp = ui.interact(gs_rect, Id::new("get_started_link"), Sense::click());
-                ui.painter().text(
-                    gs_rect.center(),
-                    Align2::CENTER_CENTER,
-                    "Get Started →",
-                    FontId::proportional(11.0),
-                    if gs_resp.hovered() { p.accent_hover } else { p.accent_text },
-                );
-                if gs_resp.clicked() {
-                    self.show_get_started = true;
-                }
-            });
     }
 
     fn draw_main_area(&mut self, ctx: &egui::Context) {
@@ -808,10 +389,10 @@ impl NuvaDriveApp {
                     ui.add_space(16.0);
                     ui.horizontal(|ui| {
                         ui.add_space(14.0);
-                        ui.label(RichText::new("Details").strong().size(14.0).color(p.text_primary));
+                        ui.label(RichText::new("Details").strong().size(14.0).color(p.sidebar_text_primary));
                         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                             ui.add_space(10.0);
-                            if ui.small_button("✕").clicked() {
+                            if ui.small_button("x").clicked() {
                                 self.show_info_panel = false;
                             }
                         });
@@ -820,32 +401,32 @@ impl NuvaDriveApp {
                     ui.separator();
                     ui.add_space(8.0);
                     egui::Frame::NONE.inner_margin(Margin::symmetric(14, 4)).show(ui, |ui| {
-                        ui.label(RichText::new("Storage Provider").size(11.0).color(p.text_muted));
-                        ui.label(RichText::new("Telegram Cloud (Phase 1)").size(12.5).color(p.text_primary));
+                        ui.label(RichText::new("Storage Provider").size(11.0).color(p.sidebar_text_muted));
+                        ui.label(RichText::new("Telegram Cloud (Phase 1)").size(12.5).color(p.sidebar_text_primary));
                         ui.add_space(10.0);
-                        ui.label(RichText::new("Total Files").size(11.0).color(p.text_muted));
+                        ui.label(RichText::new("Total Files").size(11.0).color(p.sidebar_text_muted));
                         ui.label(
                             RichText::new(format!("{}", self.files.iter().filter(|f| !f.trashed).count()))
                                 .size(12.5)
-                                .color(p.text_primary),
+                                .color(p.sidebar_text_primary),
                         );
                         ui.add_space(10.0);
-                        ui.label(RichText::new("Folders").size(11.0).color(p.text_muted));
+                        ui.label(RichText::new("Folders").size(11.0).color(p.sidebar_text_muted));
                         ui.label(
                             RichText::new(format!("{}", self.folders.len()))
                                 .size(12.5)
-                                .color(p.text_primary),
+                                .color(p.sidebar_text_primary),
                         );
                         ui.add_space(10.0);
-                        ui.label(RichText::new("Used Storage").size(11.0).color(p.text_muted));
+                        ui.label(RichText::new("Used Storage").size(11.0).color(p.sidebar_text_muted));
                         ui.label(
-                            RichText::new(format!("{} · Unlimited ∞", format_bytes(self.total_used_bytes())))
+                            RichText::new(format!("{} · Unlimited", format_bytes(self.total_used_bytes())))
                                 .size(12.5)
-                                .color(p.text_primary),
+                                .color(p.sidebar_text_primary),
                         );
                         ui.add_space(10.0);
-                        ui.label(RichText::new("Upcoming").size(11.0).color(p.text_muted));
-                        ui.label(RichText::new("Google Drive (Phase 2)").size(12.0).color(p.accent_text));
+                        ui.label(RichText::new("Upcoming").size(11.0).color(p.sidebar_text_muted));
+                        ui.label(RichText::new("Google Drive (Phase 2)").size(12.0).color(p.sidebar_accent_text));
                     });
                 });
         }
@@ -858,9 +439,9 @@ impl NuvaDriveApp {
                 let show_folders_section =
                     self.active_nav == NavView::MyStorage && self.search_query.trim().is_empty();
 
-                // Header Bar
+                // Top Navigation Bar (reference layout)
                 let (hdr, _) = ui.allocate_exact_size(
-                    Vec2::new(area.width(), Palette::HEADER_HEIGHT),
+                    Vec2::new(area.width(), 56.0),
                     Sense::hover(),
                 );
                 ui.painter().rect_filled(hdr, 0.0, p.header_bg);
@@ -869,28 +450,49 @@ impl NuvaDriveApp {
                     Stroke::new(1.0, p.border_subtle),
                 );
 
-                // Left Title + Breadcrumb
-                let title = self.current_title();
+                // Logo + name
+                let logo_rect = Rect::from_min_size(
+                    Pos2::new(hdr.left() + 18.0, hdr.center().y - 12.0),
+                    Vec2::splat(24.0),
+                );
+                icons::draw_nuva_logo(ui.painter(), logo_rect);
                 ui.painter().text(
-                    Pos2::new(hdr.left() + 22.0, hdr.center().y - 9.0),
+                    Pos2::new(logo_rect.right() + 8.0, hdr.center().y),
                     Align2::LEFT_CENTER,
-                    &title,
-                    FontId::proportional(15.5),
+                    "Nuva Drive",
+                    FontId::proportional(14.0),
                     p.text_primary,
                 );
-                let sub = format!(
-                    "My Storage  /  {}  ·  {} files · {} folders",
-                    if self.active_nav == NavView::MyStorage { "All Files" } else { &title },
-                    visible.len(),
-                    if show_folders_section { self.folders.len() } else { 0 }
-                );
-                ui.painter().text(
-                    Pos2::new(hdr.left() + 22.0, hdr.center().y + 11.0),
-                    Align2::LEFT_CENTER,
-                    sub,
-                    FontId::proportional(10.8),
-                    p.text_muted,
-                );
+
+                // Nav links: Drive, Starred, Recent, Trash
+                let nav_items: [(NavView, &str); 4] = [
+                    (NavView::MyStorage, "Drive"),
+                    (NavView::Starred, "Starred"),
+                    (NavView::Recent, "Recent"),
+                    (NavView::Trash, "Trash"),
+                ];
+                let mut nx = logo_rect.right() + 8.0 + 90.0;
+                for (nav, label) in nav_items {
+                    let active = self.active_nav == nav;
+                    let tw = label.len() as f32 * 7.2 + 12.0;
+                    let r = Rect::from_min_size(Pos2::new(nx, hdr.center().y - 14.0), Vec2::new(tw, 28.0));
+                    let resp = ui.interact(r, Id::new(("topnav", label)), Sense::click());
+                    ui.painter().text(
+                        r.center(),
+                        Align2::CENTER_CENTER,
+                        label,
+                        FontId::proportional(13.0),
+                        if active { p.text_primary } else { p.text_secondary },
+                    );
+                    if active {
+                        ui.painter().circle_filled(Pos2::new(r.center().x, r.bottom() - 2.0), 2.0, p.accent);
+                    }
+                    if resp.clicked() {
+                        self.active_nav = nav;
+                        self.selected_ids.clear();
+                    }
+                    nx += tw + 4.0;
+                }
 
                 // Center Search Bar
                 let sw = 380.0f32.min((hdr.width() - 420.0).max(180.0));
@@ -923,6 +525,19 @@ impl NuvaDriveApp {
                 if self.focus_search {
                     te_resp.request_focus();
                     self.focus_search = false;
+                }
+                let s_focus = ctx.animate_value_with_time(
+                    Id::new("search_focus_ring"),
+                    if te_resp.has_focus() { 1.0 } else { 0.0 },
+                    0.18,
+                );
+                if s_focus > 0.01 {
+                    ui.painter().rect_stroke(
+                        srect.expand(1.0 + 2.0 * s_focus),
+                        9.0,
+                        Stroke::new(1.0, p.accent.gamma_multiply(0.45 * s_focus)),
+                        egui::StrokeKind::Middle,
+                    );
                 }
                 let kbd_rect = Rect::from_center_size(
                     Pos2::new(srect.right() - 24.0, srect.center().y),
@@ -984,9 +599,20 @@ impl NuvaDriveApp {
                     apply_theme(ctx, self.palette);
                     self.set_toast(
                         ctx,
-                        if self.is_oled { "Switched to Pure Black" } else { "Switched to White theme" },
+                        if self.is_oled { "Switched to Dark theme" } else { "Switched to Light theme" },
                     );
                 }
+
+                // Connected status
+                let conn_x = sun_rect.left() - 22.0 - 92.0;
+                ui.painter().circle_filled(Pos2::new(conn_x, hdr.center().y), 4.0, p.success);
+                ui.painter().text(
+                    Pos2::new(conn_x + 8.0, hdr.center().y),
+                    Align2::LEFT_CENTER,
+                    "Connected",
+                    FontId::proportional(12.0),
+                    p.text_secondary,
+                );
 
                 let shield_rect = Rect::from_center_size(
                     Pos2::new(sun_rect.left() - 22.0, hdr.center().y),
@@ -1006,10 +632,44 @@ impl NuvaDriveApp {
                     .id_salt("nuva_main_scroll")
                     .auto_shrink([false, false])
                     .show(ui, |ui| {
-                        let pad = 22.0;
+                        let pad = 24.0;
+
+                        // Title + subtitle
+                        ui.add_space(18.0);
+                        ui.horizontal(|ui| {
+                            ui.add_space(pad);
+                            ui.label(RichText::new(self.current_title()).size(22.0).strong().color(p.text_primary));
+                        });
+                        ui.horizontal(|ui| {
+                            ui.add_space(pad);
+                            ui.label(RichText::new(format!("{} items · {} folders", visible.len(), if show_folders_section { self.folders.len() } else { 0 })).size(12.0).color(p.text_muted));
+                        });
+                        ui.add_space(10.0);
+
+                        // Filter pills + sort (reference)
+                        ui.horizontal(|ui| {
+                            ui.add_space(pad);
+                            let pills = [("All", 0usize), ("Photos", 1), ("Videos", 2)];
+                            for (label, idx) in pills {
+                                let active = self.media_filter == idx;
+                                let (r, resp) = ui.allocate_exact_size(Vec2::new(62.0, 26.0), Sense::click());
+                                ui.painter().rect_filled(r, 6.0, if active { p.accent_soft_bg } else { p.card_bg });
+                                ui.painter().rect_stroke(r, 6.0, Stroke::new(1.0, if active { p.accent } else { p.border_card }), egui::StrokeKind::Inside);
+                                ui.painter().text(r.center(), Align2::CENTER_CENTER, label, FontId::proportional(11.5), if active { p.accent_text } else { p.text_secondary });
+                                if resp.clicked() {
+                                    self.media_filter = idx;
+                                }
+                                ui.add_space(6.0);
+                            }
+                            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                ui.add_space(pad);
+                                // sort dropdown handled below in toolbar; keep placeholder
+                            });
+                        });
+                        ui.add_space(6.0);
 
                         // Toolbar Row
-                        ui.add_space(14.0);
+                        ui.add_space(6.0);
                         ui.horizontal(|ui| {
                             ui.add_space(pad);
                             let all_selected = !visible.is_empty()
@@ -1119,11 +779,23 @@ impl NuvaDriveApp {
                                 );
                                 let g_rect = Rect::from_min_size(tog_r.min, Vec2::new(30.0, 28.0));
                                 let l_rect = Rect::from_min_size(Pos2::new(tog_r.left() + 30.0, tog_r.top()), Vec2::new(30.0, 28.0));
-                                if self.view_mode == ViewMode::Grid {
-                                    ui.painter().rect_filled(g_rect.shrink(3.0), 5.0, p.card_hover_bg);
-                                } else {
-                                    ui.painter().rect_filled(l_rect.shrink(3.0), 5.0, p.card_hover_bg);
-                                }
+                                let seg = ctx.animate_value_with_time(
+                                    Id::new("view_toggle_thumb"),
+                                    if self.view_mode == ViewMode::Grid { 0.0 } else { 1.0 },
+                                    0.22,
+                                );
+                                let thumb = Rect::from_min_size(
+                                    Pos2::new(g_rect.left() + 3.0 + seg * 30.0, g_rect.top() + 3.0),
+                                    Vec2::new(24.0, 22.0),
+                                );
+                                motion::draw_soft_shadow(ui.painter(), thumb, 5.0, 0.5);
+                                ui.painter().rect_filled(thumb, 5.0, p.accent_soft_bg);
+                                ui.painter().rect_stroke(
+                                    thumb,
+                                    5.0,
+                                    Stroke::new(1.0, p.accent_soft_border),
+                                    egui::StrokeKind::Inside,
+                                );
                                 icons::draw_grid_icon(
                                     ui.painter(),
                                     g_rect.center(),
@@ -1158,12 +830,22 @@ impl NuvaDriveApp {
                                     egui::StrokeKind::Inside,
                                 );
                                 ui.painter().text(
-                                    sort_r.center(),
+                                    Pos2::new(sort_r.center().x - 6.0, sort_r.center().y),
                                     Align2::CENTER_CENTER,
-                                    format!("↑↓  {}  ⌄", self.sort_order.label()),
+                                    self.sort_order.label(),
                                     FontId::proportional(11.5),
                                     p.text_secondary,
                                 );
+                                let cx = sort_r.right() - 12.0;
+                                let cy = sort_r.center().y;
+                                ui.painter().add(egui::Shape::line(
+                                    vec![
+                                        Pos2::new(cx - 3.0, cy - 1.5),
+                                        Pos2::new(cx, cy + 1.5),
+                                        Pos2::new(cx + 3.0, cy - 1.5),
+                                    ],
+                                    Stroke::new(1.0, p.text_muted),
+                                ));
                                 if sort_resp.clicked() {
                                     self.show_sort_menu = !self.show_sort_menu;
                                 }
@@ -1201,7 +883,7 @@ impl NuvaDriveApp {
                             ui.add_space(16.0);
                             ui.horizontal(|ui| {
                                 ui.add_space(pad);
-                                ui.label(RichText::new("FOLDERS").size(10.5).strong().color(p.text_muted));
+                                ui.label(RichText::new("Folders").size(11.0).color(p.text_muted));
                             });
                             ui.add_space(6.0);
                             let mut open_folder = None;
@@ -1218,14 +900,23 @@ impl NuvaDriveApp {
                                         fresp.hovered(),
                                         0.16,
                                     );
-                                    let fr = fr_raw.translate(Vec2::new(0.0, -1.5 * f_hover));
+                                    let t_in = self.anim_item_t(ctx.input(|i| i.time), folder.id.min(30));
+                                    let fr = fr_raw.translate(Vec2::new(
+                                        0.0,
+                                        -2.0 * f_hover + (1.0 - t_in) * 12.0,
+                                    ));
+                                    motion::draw_soft_shadow(
+                                        ui.painter(),
+                                        fr,
+                                        9.0,
+                                        0.18 + 0.55 * f_hover,
+                                    );
                                     ui.painter().rect_filled(
                                         fr,
                                         9.0,
                                         if fresp.hovered() { p.card_hover_bg } else { p.card_bg },
                                     );
-                                    let pointer = ctx.input(|i| i.pointer.hover_pos());
-                                    motion::draw_spotlight_glow(ui.painter(), fr, pointer, p.accent, f_hover);
+
                                     ui.painter().rect_stroke(
                                         fr,
                                         9.0,
@@ -1268,6 +959,19 @@ impl NuvaDriveApp {
                                         }
                                         ui.painter().text(Pos2::new(ax, ay), Align2::CENTER_CENTER, "C", FontId::proportional(8.5), p.text_primary);
                                     }
+                                    motion::draw_hover_sheen(
+                                        ui.painter(),
+                                        fr,
+                                        ctx.input(|i| i.time),
+                                        f_hover,
+                                    );
+                                    if t_in < 0.999 {
+                                        ui.painter().rect_filled(
+                                            fr,
+                                            9.0,
+                                            p.canvas_bg.gamma_multiply(1.0 - t_in),
+                                        );
+                                    }
                                     if fresp.clicked() {
                                         open_folder = Some(folder.id);
                                     }
@@ -1284,7 +988,7 @@ impl NuvaDriveApp {
                         ui.add_space(18.0);
                         ui.horizontal(|ui| {
                             ui.add_space(pad);
-                            ui.label(RichText::new("FILES").size(10.5).strong().color(p.text_muted));
+                            ui.label(RichText::new("Files").size(11.0).color(p.text_muted));
                         });
                         ui.add_space(6.0);
 
@@ -1308,13 +1012,28 @@ impl NuvaDriveApp {
                             });
                             ui.add_space(22.0);
                         } else if self.view_mode == ViewMode::List {
-                            for file in &visible {
+                            for (idx, file) in visible.iter().enumerate() {
                                 let (rr, resp) = ui.allocate_exact_size(
                                     Vec2::new(area.width() - pad * 2.0, 42.0),
                                     Sense::click(),
                                 );
-                                let row = Rect::from_min_size(Pos2::new(rr.left() + pad, rr.top()), Vec2::new(area.width() - pad * 2.0, 38.0));
+                                let now_row = ctx.input(|i| i.time);
+                                let t_in = self.anim_item_t(now_row, idx);
+                                let r_hover = motion::smooth_hover(
+                                    ctx,
+                                    Id::new(("row_hover", file.id)),
+                                    resp.hovered(),
+                                    0.14,
+                                );
+                                let row = Rect::from_min_size(
+                                    Pos2::new(
+                                        rr.left() + pad,
+                                        rr.top() + (1.0 - t_in) * 10.0 - 1.0 * r_hover,
+                                    ),
+                                    Vec2::new(area.width() - pad * 2.0, 38.0),
+                                );
                                 let selected = self.selected_ids.contains(&file.id);
+                                motion::draw_soft_shadow(ui.painter(), row, 7.0, 0.45 * r_hover);
                                 ui.painter().rect_filled(
                                     row,
                                     7.0,
@@ -1325,6 +1044,21 @@ impl NuvaDriveApp {
                                 ui.painter().text(Pos2::new(row.right() - 180.0, row.center().y), Align2::RIGHT_CENTER, &file.ext_badge, FontId::proportional(10.5), p.accent_text);
                                 ui.painter().text(Pos2::new(row.right() - 105.0, row.center().y), Align2::RIGHT_CENTER, file.size_label(), FontId::proportional(11.5), p.text_secondary);
                                 ui.painter().text(Pos2::new(row.right() - 14.0, row.center().y), Align2::RIGHT_CENTER, &file.date_label, FontId::proportional(11.0), p.text_muted);
+                                if r_hover > 0.01 {
+                                    let bar = Rect::from_center_size(
+                                        Pos2::new(row.left() + 3.0, row.center().y),
+                                        Vec2::new(2.5, 20.0 * r_hover),
+                                    );
+                                    ui.painter().rect_filled(bar, 2.0, p.accent.gamma_multiply(r_hover));
+                                    motion::draw_hover_sheen(ui.painter(), row, now_row, r_hover);
+                                }
+                                if t_in < 0.999 {
+                                    ui.painter().rect_filled(
+                                        row,
+                                        7.0,
+                                        p.canvas_bg.gamma_multiply(1.0 - t_in),
+                                    );
+                                }
                                 if resp.clicked() {
                                     clicked_preview = Some(file.id);
                                 }
@@ -1334,8 +1068,8 @@ impl NuvaDriveApp {
                             let gap = 16.0;
                             let cols = if avail_w >= 900.0 { 4 } else if avail_w >= 640.0 { 3 } else { 2 };
                             let card_w = (avail_w - gap * (cols as f32 - 1.0)) / cols as f32;
-                            let thumb_h = (card_w * 0.54).clamp(112.0, 150.0);
-                            let card_h = thumb_h + 48.0;
+                            let card_h = (card_w * 0.62).clamp(130.0, 180.0);
+                            let thumb_h = card_h;
                             let rows = (visible.len() + cols - 1) / cols;
 
                             for row in 0..rows {
@@ -1359,8 +1093,19 @@ impl NuvaDriveApp {
                                             hovered,
                                             0.16,
                                         );
-                                        let cr = cr_raw.translate(Vec2::new(0.0, -2.5 * c_hover));
+                                        let now_card = ctx.input(|i| i.time);
+                                        let t_in = self.anim_item_t(now_card, idx);
+                                        let cr = cr_raw.translate(Vec2::new(
+                                            0.0,
+                                            -3.0 * c_hover + (1.0 - t_in) * 16.0,
+                                        ));
 
+                                        motion::draw_soft_shadow(
+                                            ui.painter(),
+                                            cr,
+                                            Palette::CARD_RADIUS,
+                                            0.18 + 0.85 * c_hover * if p.is_dark { 1.0 } else { 0.45 },
+                                        );
                                         ui.painter().rect_filled(cr, Palette::CARD_RADIUS, p.card_bg);
 
                                         // Thumbnail rect
@@ -1419,31 +1164,39 @@ impl NuvaDriveApp {
                                             }
                                         }
 
-                                        // Card footer
+                                        // Card footer overlay (full-bleed thumbnail with scrim)
+                                        let scrim = Rect::from_min_max(
+                                            Pos2::new(cr.left(), cr.bottom() - 44.0),
+                                            cr.right_bottom(),
+                                        );
+                                        for i in 0..6 {
+                                            let t = i as f32 / 6.0;
+                                            let a = (t * t * 180.0) as u8;
+                                            ui.painter().rect_filled(
+                                                Rect::from_min_max(
+                                                    Pos2::new(scrim.left(), scrim.top() + scrim.height() * (1.0 - t) - 1.0),
+                                                    Pos2::new(scrim.right(), scrim.bottom()),
+                                                ),
+                                                0.0,
+                                                Color32::from_rgba_unmultiplied(0, 0, 0, a),
+                                            );
+                                        }
                                         ui.painter().text(
-                                            Pos2::new(cr.left() + 12.0, tr.bottom() + 16.0),
+                                            Pos2::new(cr.left() + 12.0, cr.bottom() - 26.0),
                                             Align2::LEFT_CENTER,
                                             &file.name,
-                                            FontId::proportional(12.2),
-                                            p.text_primary,
+                                            FontId::proportional(12.0),
+                                            Color32::WHITE,
                                         );
                                         ui.painter().text(
-                                            Pos2::new(cr.left() + 12.0, cr.bottom() - 12.0),
+                                            Pos2::new(cr.left() + 12.0, cr.bottom() - 10.0),
                                             Align2::LEFT_CENTER,
-                                            file.size_label(),
-                                            FontId::proportional(10.5),
-                                            p.text_muted,
-                                        );
-                                        ui.painter().text(
-                                            Pos2::new(cr.right() - 12.0, cr.bottom() - 12.0),
-                                            Align2::RIGHT_CENTER,
-                                            &file.date_label,
-                                            FontId::proportional(10.5),
-                                            p.text_muted,
+                                            format!("{} · {}", file.size_label(), file.date_label),
+                                            FontId::proportional(10.0),
+                                            Color32::from_rgba_unmultiplied(255, 255, 255, 200),
                                         );
 
-                                        let pointer = ctx.input(|i| i.pointer.hover_pos());
-                                        motion::draw_spotlight_glow(ui.painter(), cr, pointer, p.accent, c_hover * 0.85);
+
                                         ui.painter().rect_stroke(
                                             cr,
                                             Palette::CARD_RADIUS,
@@ -1453,6 +1206,17 @@ impl NuvaDriveApp {
                                             ),
                                             egui::StrokeKind::Inside,
                                         );
+
+                                        if c_hover > 0.01 {
+                                            motion::draw_hover_sheen(ui.painter(), cr, now_card, c_hover);
+                                        }
+                                        if t_in < 0.999 {
+                                            ui.painter().rect_filled(
+                                                cr,
+                                                Palette::CARD_RADIUS,
+                                                p.canvas_bg.gamma_multiply(1.0 - t_in),
+                                            );
+                                        }
 
                                         if resp.clicked() {
                                             clicked_preview = Some(file.id);
@@ -1520,7 +1284,7 @@ impl NuvaDriveApp {
                             ui.horizontal(|ui| {
                                 ui.add_space(pad);
                                 let (dz_r, dz_resp) =
-                                    ui.allocate_exact_size(Vec2::new(dz_w, 126.0), Sense::click());
+                                    ui.allocate_exact_size(Vec2::new(dz_w, 64.0), Sense::click());
                                 ui.painter().rect_filled(
                                     dz_r,
                                     12.0,
@@ -1531,15 +1295,28 @@ impl NuvaDriveApp {
                                     },
                                 );
                                 let now_time = ctx.input(|i| i.time);
-                                let pointer = ctx.input(|i| i.pointer.hover_pos());
-                                let dz_hover = motion::smooth_hover(
+
+
+                                let dz_pulse = motion::smooth_hover(
                                     ctx,
-                                    Id::new("dz_hover_anim"),
-                                    dz_resp.hovered() || self.is_dragging_files,
-                                    0.18,
+                                    Id::new("dz_pulse_anim"),
+                                    self.is_dragging_files,
+                                    0.2,
                                 );
-                                motion::draw_aurora_line(ui.painter(), dz_r, now_time, p.accent);
-                                motion::draw_spotlight_glow(ui.painter(), dz_r, pointer, p.accent, 0.35 + dz_hover * 0.65);
+                                if dz_pulse > 0.01 {
+                                    for k in 0..2 {
+                                        let ph = (((now_time * 1.1) + k as f64 * 0.5) % 1.0) as f32;
+                                        motion::draw_ring_pulse(
+                                            ui.painter(),
+                                            dz_r,
+                                            12.0,
+                                            ph,
+                                            p.accent_secondary,
+                                            (70.0 * dz_pulse) as u8,
+                                        );
+                                    }
+                                }
+
                                 icons::draw_dashed_rect(
                                     ui.painter(),
                                     dz_r,
@@ -1552,31 +1329,25 @@ impl NuvaDriveApp {
                                     5.0,
                                 );
 
-                                let tray_box = Rect::from_center_size(
-                                    Pos2::new(dz_r.center().x, dz_r.center().y - 22.0),
-                                    Vec2::splat(38.0),
+                                let icon_rect = Rect::from_center_size(
+                                    Pos2::new(dz_r.left() + 34.0, dz_r.center().y),
+                                    Vec2::splat(28.0),
                                 );
-                                ui.painter().rect_filled(tray_box, 9.0, p.accent_soft_bg);
-                                ui.painter().rect_stroke(
-                                    tray_box,
-                                    9.0,
-                                    Stroke::new(1.0, p.accent_soft_border),
-                                    egui::StrokeKind::Inside,
-                                );
-                                icons::draw_upload_tray(ui.painter(), tray_box.center(), 18.0, p.accent_text);
+                                ui.painter().rect_filled(icon_rect, 7.0, p.accent_soft_bg);
+                                icons::draw_upload_tray(ui.painter(), icon_rect.center(), 14.0, p.accent_text);
 
                                 ui.painter().text(
-                                    Pos2::new(dz_r.center().x, dz_r.center().y + 14.0),
-                                    Align2::CENTER_CENTER,
-                                    format!("Drop files here to upload to {}", self.current_title()),
-                                    FontId::proportional(13.0),
+                                    Pos2::new(dz_r.left() + 58.0, dz_r.center().y - 6.0),
+                                    Align2::LEFT_CENTER,
+                                    format!("Drop files to upload to {}", self.current_title()),
+                                    FontId::proportional(12.5),
                                     p.text_primary,
                                 );
                                 ui.painter().text(
-                                    Pos2::new(dz_r.center().x, dz_r.center().y + 34.0),
-                                    Align2::CENTER_CENTER,
-                                    "or click the upload icon to browse from your device",
-                                    FontId::proportional(11.0),
+                                    Pos2::new(dz_r.left() + 58.0, dz_r.center().y + 10.0),
+                                    Align2::LEFT_CENTER,
+                                    "or click to browse from your device",
+                                    FontId::proportional(10.5),
                                     p.text_muted,
                                 );
 
@@ -1585,13 +1356,60 @@ impl NuvaDriveApp {
                                 }
                             });
                         }
-                        ui.add_space(24.0);
+                        // Footer bar (reference)
+                        ui.add_space(16.0);
+                        ui.horizontal(|ui| {
+                            ui.add_space(pad);
+                            let used = self.total_used_bytes();
+                            ui.label(RichText::new(format!("{} of Unlimited used · Nuva Cloud Drive · Connected & Secure", format_bytes(used))).size(11.0).color(p.text_muted));
+                            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                ui.add_space(pad);
+                                let (sr, sresp) = ui.allocate_exact_size(Vec2::new(110.0, 20.0), Sense::click());
+                                ui.painter().text(sr.center(), Align2::CENTER_CENTER, "Storage options", FontId::proportional(11.0), if sresp.hovered() { p.accent_hover } else { p.sidebar_accent_text });
+                                if sresp.clicked() { self.show_storage_modal = true; }
+                            });
+                        });
+                        let (bar_rect, _) = ui.allocate_exact_size(Vec2::new(area.width() - pad * 2.0, 4.0), Sense::hover());
+                        let bar = bar_rect.translate(Vec2::new(pad, 0.0));
+                        ui.painter().rect_filled(bar, 2.0, p.border_strong);
+                        let frac = 0.08f32;
+                        let fill = Rect::from_min_size(bar.min, Vec2::new(bar.width() * frac, bar.height()));
+                        ui.painter().rect_filled(fill, 2.0, p.accent);
+                        ui.add_space(8.0);
                     });
             });
     }
 
     fn draw_modals(&mut self, ctx: &egui::Context) {
         let p = self.palette;
+
+        // Fading scrim behind any open dialog, so the window feels lifted.
+        let any_modal = self.show_create_folder
+            || self.show_storage_modal
+            || self.show_security_modal
+            || self.show_account_modal
+            || self.show_get_started
+            || self.preview_file_id.is_some();
+        let scrim = ctx.animate_value_with_time(
+            Id::new("modal_scrim_anim"),
+            if any_modal { 1.0 } else { 0.0 },
+            0.2,
+        );
+        if scrim > 0.01 {
+            let screen = ctx.screen_rect();
+            egui::Area::new(Id::new("modal_scrim"))
+                .fixed_pos(screen.min)
+                .order(egui::Order::Middle)
+                .interactable(false)
+                .show(ctx, |ui| {
+                    let (r, _) = ui.allocate_exact_size(screen.size(), Sense::hover());
+                    ui.painter().rect_filled(
+                        r,
+                        0.0,
+                        Color32::from_rgba_unmultiplied(0, 0, 0, (110.0 * scrim) as u8),
+                    );
+                });
+        }
 
         // Create Folder
         if self.show_create_folder {
@@ -1630,24 +1448,55 @@ impl NuvaDriveApp {
                 });
         }
 
-        // Storage Options Modal
+        // Storage Options Modal (backed by ProviderRegistry)
         if self.show_storage_modal {
+            let entries = self.providers.entries();
             egui::Window::new("Storage Options")
                 .collapsible(false)
                 .resizable(false)
                 .anchor(Align2::CENTER_CENTER, Vec2::ZERO)
-                .fixed_size(Vec2::new(380.0, 190.0))
+                .fixed_size(Vec2::new(420.0, 260.0))
                 .show(ctx, |ui| {
-                    ui.label(RichText::new("Connected Cloud Drives").strong().color(p.text_primary));
+                    ui.label(RichText::new("Cloud Storage Providers").strong().color(p.text_primary));
                     ui.add_space(8.0);
-                    ui.label(RichText::new("●  Telegram Cloud (Phase 1) — Active, Unlimited").color(p.success));
-                    ui.label(RichText::new("○  Google Drive (Phase 2) — OAuth 2.0 adapter ready").color(p.text_secondary));
-                    ui.add_space(12.0);
-                    ui.label(RichText::new(format!("Total used: {} · Unlimited Telegram Cloud ∞", format_bytes(self.total_used_bytes()))).size(12.0).color(p.text_muted));
-                    ui.add_space(12.0);
+                    for entry in &entries {
+                        let status_color = match entry.status {
+                            ProviderStatus::Connected => p.success,
+                            ProviderStatus::Configured => p.accent_text,
+                            ProviderStatus::Disconnected => p.text_muted,
+                            ProviderStatus::ComingSoon => p.text_secondary,
+                        };
+                        egui::Frame::NONE
+                            .fill(p.card_bg)
+                            .stroke(Stroke::new(1.0, p.border_card))
+                            .corner_radius(CornerRadius::same(8))
+                            .inner_margin(Margin::symmetric(12, 9))
+                            .show(ui, |ui| {
+                                ui.horizontal(|ui| {
+                                    ui.label(RichText::new(entry.display_name).strong().color(p.text_primary));
+                                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                        ui.label(RichText::new(entry.status.label()).size(11.0).color(status_color));
+                                    });
+                                });
+                                ui.label(RichText::new(entry.summary).size(11.0).color(p.text_secondary));
+                                if entry.capabilities.unlimited_storage {
+                                    ui.label(RichText::new("Unlimited storage · Channels as folders · Media streaming").size(10.5).color(p.text_muted));
+                                } else {
+                                    ui.label(RichText::new(format!("Phase {} · OAuth 2.0 + Drive API v3", entry.phase)).size(10.5).color(p.text_muted));
+                                }
+                            });
+                        ui.add_space(6.0);
+                    }
+                    ui.add_space(4.0);
+                    ui.label(RichText::new(format!("Total used: {} · Unlimited Telegram Cloud", format_bytes(self.total_used_bytes()))).size(11.5).color(p.text_muted));
+                    ui.add_space(10.0);
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                         if ui.button("Close").clicked() {
                             self.show_storage_modal = false;
+                        }
+                        if ui.button("Configure Telegram…").clicked() {
+                            self.show_storage_modal = false;
+                            self.show_account_modal = true;
                         }
                     });
                 });
@@ -1663,9 +1512,9 @@ impl NuvaDriveApp {
                 .show(ctx, |ui| {
                     ui.label(RichText::new("Nuva Drive keeps your session and keys local on this device.").color(p.text_secondary));
                     ui.add_space(6.0);
-                    ui.label(RichText::new("✓  Official Telegram MTProto API").color(p.success));
-                    ui.label(RichText::new("✓  Private channels for every folder").color(p.success));
-                    ui.label(RichText::new("✓  Zero third-party cloud storage middleman").color(p.success));
+                    ui.label(RichText::new("•  Official Telegram MTProto API").color(p.success));
+                    ui.label(RichText::new("•  Private channels for every folder").color(p.success));
+                    ui.label(RichText::new("•  Zero third-party cloud storage middleman").color(p.success));
                     ui.add_space(12.0);
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                         if ui.button("Close").clicked() {
@@ -1675,25 +1524,67 @@ impl NuvaDriveApp {
                 });
         }
 
-        // Account Modal
+        // Account & Telegram API Configuration Modal
         if self.show_account_modal {
+            let mut save_msg: Option<String> = None;
             egui::Window::new("Nuva Drive Account")
                 .collapsible(false)
                 .resizable(false)
                 .anchor(Align2::CENTER_CENTER, Vec2::ZERO)
-                .fixed_size(Vec2::new(340.0, 150.0))
+                .fixed_size(Vec2::new(400.0, 290.0))
                 .show(ctx, |ui| {
-                    ui.label(RichText::new("Local Workspace · Telegram Cloud").strong().color(p.text_primary));
-                    ui.label(RichText::new("Status: Connected").color(p.success));
+                    let status = if self.providers.telegram.connected {
+                        ("Connected", p.success)
+                    } else if self.providers.telegram.config.is_complete() {
+                        ("Keys saved locally — ready for MTProto login", p.accent_text)
+                    } else {
+                        ("Not configured yet", p.text_muted)
+                    };
+                    ui.label(RichText::new("Telegram Cloud (Official API)").strong().color(p.text_primary));
+                    ui.label(RichText::new(format!("Status: {}", status.0)).size(11.5).color(status.1));
                     ui.add_space(8.0);
-                    ui.label(RichText::new("Phase 2: Add Google Drive account via OAuth 2.0.").size(12.0).color(p.text_secondary));
-                    ui.add_space(12.0);
+
+                    ui.label(RichText::new("API ID (from my.telegram.org)").size(11.0).color(p.text_secondary));
+                    ui.add(TextEdit::singleline(&mut self.providers.telegram.config.api_id).hint_text("e.g. 12345678").desired_width(f32::INFINITY));
+                    ui.add_space(4.0);
+
+                    ui.label(RichText::new("API Hash").size(11.0).color(p.text_secondary));
+                    ui.add(TextEdit::singleline(&mut self.providers.telegram.config.api_hash).password(true).hint_text("32-character hex hash").desired_width(f32::INFINITY));
+                    ui.add_space(4.0);
+
+                    ui.label(RichText::new("Phone Number (optional)").size(11.0).color(p.text_secondary));
+                    ui.add(TextEdit::singleline(&mut self.providers.telegram.config.phone).hint_text("+1234567890").desired_width(f32::INFINITY));
+                    ui.add_space(6.0);
+
+                    ui.label(
+                        RichText::new(format!("Stored locally at: {}", persistence::config_file_path().display()))
+                            .size(10.0)
+                            .color(p.text_muted),
+                    );
+                    ui.add_space(8.0);
+                    ui.separator();
+                    ui.label(RichText::new("Phase 2: Google Drive OAuth 2.0 adapter ready.").size(11.0).color(p.text_secondary));
+                    ui.add_space(10.0);
+
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                         if ui.button("Close").clicked() {
                             self.show_account_modal = false;
                         }
+                        if ui.button("Save Keys Locally").clicked() {
+                            match persistence::save_telegram_config(&self.providers.telegram.config) {
+                                Ok(_) => {
+                                    save_msg = Some("Saved Telegram API credentials locally".to_string());
+                                }
+                                Err(e) => {
+                                    save_msg = Some(format!("Save error: {e}"));
+                                }
+                            }
+                        }
                     });
                 });
+            if let Some(msg) = save_msg {
+                self.set_toast(ctx, msg);
+            }
         }
 
         // Get Started Modal
@@ -1707,7 +1598,7 @@ impl NuvaDriveApp {
                     ui.label(RichText::new("1. Click + New or drag files directly into the dropzone.").color(p.text_secondary));
                     ui.label(RichText::new("2. Star important files to pin them to the Starred tab.").color(p.text_secondary));
                     ui.label(RichText::new("3. Press Ctrl+K anytime to quickly search files.").color(p.text_secondary));
-                    ui.label(RichText::new("4. Toggle Grid/List view or Pure Black/White theme in the header.").color(p.text_secondary));
+                    ui.label(RichText::new("4. Toggle Grid/List view or Dark/Light theme in the header.").color(p.text_secondary));
                     ui.add_space(12.0);
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                         if ui.button("Got it").clicked() {
@@ -1771,6 +1662,7 @@ impl NuvaDriveApp {
                     self.preview_text_cache = Some((file.id, content));
                 }
 
+                let open_t = ctx.animate_value_with_time(Id::new("preview_open_anim"), 1.0, 0.26);
                 let mut toggle_star_now = false;
                 let mut open_external = false;
                 let mut reveal_in_folder = false;
@@ -1780,24 +1672,27 @@ impl NuvaDriveApp {
                     .collapsible(false)
                     .resizable(true)
                     .order(egui::Order::Foreground)
-                    .anchor(Align2::CENTER_CENTER, Vec2::ZERO)
+                    .anchor(
+                        Align2::CENTER_CENTER,
+                        Vec2::new(0.0, (1.0 - open_t) * 18.0),
+                    )
                     .default_size(Vec2::new(820.0, 540.0))
                     .min_size(Vec2::new(520.0, 360.0))
                     .show(ctx, |ui| {
                         // Top preview toolbar
                         ui.horizontal(|ui| {
                             if let Some(idx) = current_idx {
-                                if ui.add_enabled(idx > 0, egui::Button::new("◀ Prev")).clicked() {
+                                if ui.add_enabled(idx > 0, egui::Button::new("Prev")).clicked() {
                                     next_id = Some(visible[idx - 1].id);
                                 }
-                                if ui.add_enabled(idx + 1 < visible.len(), egui::Button::new("Next ▶")).clicked() {
+                                if ui.add_enabled(idx + 1 < visible.len(), egui::Button::new("Next")).clicked() {
                                     next_id = Some(visible[idx + 1].id);
                                 }
                                 ui.label(RichText::new(format!("{} / {}", idx + 1, visible.len())).size(11.5).color(p.text_muted));
                             }
                             if file.texture.is_some() {
                                 ui.separator();
-                                if ui.small_button("−").clicked() {
+                                if ui.small_button("-").clicked() {
                                     self.preview_zoom = (self.preview_zoom - 0.25).max(0.5);
                                 }
                                 ui.label(RichText::new(format!("{}%", (self.preview_zoom * 100.0) as i32)).size(11.5).color(p.text_secondary));
@@ -1809,10 +1704,10 @@ impl NuvaDriveApp {
                                 }
                             }
                             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                                if ui.button("✕ Close").clicked() {
+                                if ui.button("Close").clicked() {
                                     close = true;
                                 }
-                                if ui.button(if file.starred { "★ Starred" } else { "☆ Star" }).clicked() {
+                                if ui.button(if file.starred { "Starred" } else { "Star" }).clicked() {
                                     toggle_star_now = true;
                                 }
                             });
@@ -2027,12 +1922,23 @@ impl NuvaDriveApp {
 
 impl eframe::App for NuvaDriveApp {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        let now = ctx.input(|i| i.time);
+        let sig = (
+            self.current_title(),
+            self.view_mode,
+            self.sort_order,
+            self.files.len(),
+            self.folders.len(),
+        );
+        if sig != self.anim_sig {
+            self.anim_sig = sig;
+            self.anim_start = now;
+        }
         self.handle_dropped_files(ctx);
-        self.draw_sidebar(ctx);
         self.draw_main_area(ctx);
         self.draw_modals(ctx);
         self.draw_toast(ctx);
-        // Keep ambient shimmer, breathing status dot & aurora line smooth
-        ctx.request_repaint_after(std::time::Duration::from_millis(33));
+        // Keep shimmer, breathing dot, aurora and entrance motion at 60fps
+        ctx.request_repaint_after(std::time::Duration::from_millis(16));
     }
 }
