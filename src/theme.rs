@@ -41,39 +41,39 @@ pub struct Palette {
 impl Palette {
     pub const CARD_RADIUS: f32 = 10.0;
 
-    /// Light theme: warm stone canvas, rust accent.
+    /// Relay editorial theme: #16231f dark-forest sidebar, warm cream canvas, coral-orange accent.
     pub fn light_white() -> Self {
         Self {
             is_dark: false,
-            sidebar_bg: Color32::from_rgb(247, 246, 243),
-            header_bg: Color32::from_rgb(255, 255, 255),
-            canvas_bg: Color32::from_rgb(247, 246, 243),
+            sidebar_bg: Color32::from_rgb(22, 35, 31), // #16231f
+            header_bg: Color32::from_rgb(246, 242, 235),
+            canvas_bg: Color32::from_rgb(246, 242, 235), // warm cream
             card_bg: Color32::from_rgb(255, 255, 255),
-            card_hover_bg: Color32::from_rgb(240, 239, 235),
+            card_hover_bg: Color32::from_rgb(249, 246, 240),
             input_bg: Color32::from_rgb(255, 255, 255),
             modal_bg: Color32::from_rgb(255, 255, 255),
 
-            border_subtle: Color32::from_rgb(227, 225, 220),
-            border_card: Color32::from_rgb(216, 213, 206),
-            border_strong: Color32::from_rgb(194, 190, 180),
+            border_subtle: Color32::from_rgb(232, 224, 213),
+            border_card: Color32::from_rgb(226, 218, 206),
+            border_strong: Color32::from_rgb(206, 196, 182),
 
-            text_primary: Color32::from_rgb(26, 25, 22),
-            text_secondary: Color32::from_rgb(90, 87, 80),
-            text_muted: Color32::from_rgb(138, 134, 126),
+            text_primary: Color32::from_rgb(22, 35, 31), // #16231f
+            text_secondary: Color32::from_rgb(104, 98, 90),
+            text_muted: Color32::from_rgb(148, 140, 130),
 
-            accent: Color32::from_rgb(181, 74, 43),
-            accent_hover: Color32::from_rgb(154, 62, 36),
-            accent_secondary: Color32::from_rgb(212, 160, 144),
-            accent_soft_bg: Color32::from_rgb(245, 232, 228),
-            accent_soft_border: Color32::from_rgb(224, 196, 188),
-            accent_text: Color32::from_rgb(154, 62, 36),
+            accent: Color32::from_rgb(241, 115, 71), // #F17347 coral-orange
+            accent_hover: Color32::from_rgb(226, 98, 54),
+            accent_secondary: Color32::from_rgb(248, 168, 138),
+            accent_soft_bg: Color32::from_rgb(253, 236, 228),
+            accent_soft_border: Color32::from_rgb(244, 204, 186),
+            accent_text: Color32::from_rgb(214, 88, 44),
 
-            success: Color32::from_rgb(74, 122, 90),
-            star_gold: Color32::from_rgb(168, 122, 42),
+            success: Color32::from_rgb(46, 160, 108),
+            star_gold: Color32::from_rgb(228, 152, 32),
 
-            sidebar_text_primary: Color32::from_rgb(26, 25, 22),
-            sidebar_text_muted: Color32::from_rgb(138, 134, 126),
-            sidebar_accent_text: Color32::from_rgb(181, 74, 43),
+            sidebar_text_primary: Color32::from_rgb(244, 241, 235),
+            sidebar_text_muted: Color32::from_rgb(138, 154, 148),
+            sidebar_accent_text: Color32::from_rgb(241, 115, 71),
         }
     }
 

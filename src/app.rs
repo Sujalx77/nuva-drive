@@ -72,7 +72,7 @@ pub struct NuvaDriveApp {
 
 impl NuvaDriveApp {
     pub fn new(cc: &eframe::CreationContext<'_>) -> Self {
-        let palette = Palette::oled_black();
+        let palette = Palette::light_white();
         apply_theme(&cc.egui_ctx, palette);
 
         let folders: Vec<FolderItem> = Vec::new();
@@ -97,7 +97,7 @@ impl NuvaDriveApp {
 
         Self {
             palette,
-            is_oled: true,
+            is_oled: false,
             next_folder_id: 1,
             next_file_id: 1,
             open_counter: 10,
@@ -320,6 +320,222 @@ impl NuvaDriveApp {
         out
     }
 
+    fn draw_relay_sidebar(&mut self, ctx: &egui::Context) {
+        let p = self.palette;
+        let sb_bg = Color32::from_rgb(22, 35, 31); // #16231f (matches Relay & Android colors.xml)
+        let sb_card = Color32::from_rgb(30, 46, 41);
+        let sb_active = Color32::from_rgb(36, 54, 48);
+        let sb_border = Color32::from_rgb(44, 64, 57);
+        let sb_text = Color32::from_rgb(244, 241, 235);
+        let sb_muted = Color32::from_rgb(138, 156, 149);
+        let coral = Color32::from_rgb(241, 115, 71); // #F17347
+        let width = 228.0;
+
+        egui::SidePanel::left("relay_sidebar")
+            .exact_width(width)
+            .resizable(false)
+            .frame(egui::Frame::NONE.fill(sb_bg))
+            .show(ctx, |ui| {
+                let panel_rect = ui.max_rect();
+
+                // Brand row: [coral icon] nuva / CLOUD DRIVE
+                let (brand_rect, _) = ui.allocate_exact_size(Vec2::new(width, 82.0), Sense::hover());
+                let logo_rect = Rect::from_min_size(
+                    Pos2::new(brand_rect.left() + 20.0, brand_rect.top() + 22.0),
+                    Vec2::splat(30.0),
+                );
+                ui.painter().rect_filled(logo_rect, 8.0, coral);
+                icons::draw_nuva_logo(ui.painter(), logo_rect.shrink(3.0));
+                ui.painter().text(
+                    Pos2::new(logo_rect.right() + 10.0, logo_rect.center().y - 1.0),
+                    Align2::LEFT_CENTER,
+                    "nuva",
+                    FontId::proportional(20.0),
+                    sb_text,
+                );
+                ui.painter().text(
+                    Pos2::new(logo_rect.right() + 10.0, logo_rect.bottom() + 14.0),
+                    Align2::LEFT_CENTER,
+                    "CLOUD DRIVE",
+                    FontId::proportional(9.5),
+                    sb_muted,
+                );
+
+                // WORKSPACE section label
+                ui.add_space(10.0);
+                ui.horizontal(|ui| {
+                    ui.add_space(20.0);
+                    ui.label(RichText::new("WORKSPACE").size(9.8).strong().color(sb_muted));
+                });
+                ui.add_space(6.0);
+
+                let nav_items: [(NavView, &str); 4] = [
+                    (NavView::MyStorage, "Drive"),
+                    (NavView::Starred, "Starred"),
+                    (NavView::Recent, "Recent"),
+                    (NavView::Trash, "Trash"),
+                ];
+                for (nav, label) in nav_items {
+                    let active = self.active_nav == nav;
+                    let (outer, resp) = ui.allocate_exact_size(Vec2::new(width, 38.0), Sense::click());
+                    let r = outer.shrink2(Vec2::new(12.0, 2.0));
+                    if active {
+                        ui.painter().rect_filled(r, 8.0, sb_active);
+                        ui.painter().rect_stroke(r, 8.0, Stroke::new(1.0, sb_border), egui::StrokeKind::Inside);
+                        // Signature Relay coral left accent pill
+                        let pill = Rect::from_min_size(
+                            Pos2::new(r.left() + 2.0, r.top() + 8.0),
+                            Vec2::new(3.0, r.height() - 16.0),
+                        );
+                        ui.painter().rect_filled(pill, 2.0, coral);
+                    } else if resp.hovered() {
+                        ui.painter().rect_filled(r, 8.0, Color32::from_rgb(28, 43, 38));
+                    }
+                    let ic = Pos2::new(r.left() + 22.0, r.center().y);
+                    let col = if active { sb_text } else { sb_muted };
+                    match nav {
+                        NavView::MyStorage => icons::draw_folder_outline(ui.painter(), ic, 13.5, col),
+                        NavView::Starred => icons::draw_star(ui.painter(), ic, 6.2, false, col),
+                        NavView::Recent => icons::draw_clock(ui.painter(), ic, 13.0, col),
+                        NavView::Trash => icons::draw_trash(ui.painter(), ic, 13.0, col),
+                        NavView::Folder(_) => {}
+                    }
+                    ui.painter().text(
+                        Pos2::new(r.left() + 40.0, r.center().y),
+                        Align2::LEFT_CENTER,
+                        label,
+                        FontId::proportional(13.0),
+                        if active { sb_text } else { sb_muted },
+                    );
+                    if resp.clicked() {
+                        self.active_nav = nav;
+                        self.selected_ids.clear();
+                    }
+                }
+
+                ui.add_space(18.0);
+                ui.horizontal(|ui| {
+                    ui.add_space(20.0);
+                    ui.label(RichText::new("SET UP").size(9.8).strong().color(sb_muted));
+                });
+                ui.add_space(6.0);
+
+                // Connect Telegram item
+                let (c_outer, c_resp) = ui.allocate_exact_size(Vec2::new(width, 36.0), Sense::click());
+                let cr = c_outer.shrink2(Vec2::new(12.0, 2.0));
+                if c_resp.hovered() {
+                    ui.painter().rect_filled(cr, 8.0, Color32::from_rgb(28, 43, 38));
+                }
+                icons::draw_shield_check(ui.painter(), Pos2::new(cr.left() + 22.0, cr.center().y), 13.0, sb_muted);
+                ui.painter().text(
+                    Pos2::new(cr.left() + 40.0, cr.center().y),
+                    Align2::LEFT_CENTER,
+                    "Connect Telegram",
+                    FontId::proportional(12.8),
+                    sb_muted,
+                );
+                if c_resp.clicked() {
+                    self.show_account_modal = true;
+                }
+
+                // Storage options item
+                let (s_outer, s_resp) = ui.allocate_exact_size(Vec2::new(width, 36.0), Sense::click());
+                let sr = s_outer.shrink2(Vec2::new(12.0, 2.0));
+                if s_resp.hovered() {
+                    ui.painter().rect_filled(sr, 8.0, Color32::from_rgb(28, 43, 38));
+                }
+                icons::draw_info(ui.painter(), Pos2::new(sr.left() + 22.0, sr.center().y), 13.0, sb_muted);
+                ui.painter().text(
+                    Pos2::new(sr.left() + 40.0, sr.center().y),
+                    Align2::LEFT_CENTER,
+                    "Storage options",
+                    FontId::proportional(12.8),
+                    sb_muted,
+                );
+                if s_resp.clicked() {
+                    self.show_storage_modal = true;
+                }
+
+                // Footer pinned at bottom (opaque dark-forest)
+                let footer_h = 112.0;
+                let footer_rect = Rect::from_min_max(
+                    Pos2::new(panel_rect.left(), panel_rect.bottom() - footer_h),
+                    panel_rect.right_bottom(),
+                );
+                ui.painter().rect_filled(footer_rect, 0.0, sb_bg);
+
+                // Status pill card (matches Relay's "Push alerts" footer card)
+                let pill_rect = Rect::from_min_size(
+                    Pos2::new(footer_rect.left() + 14.0, footer_rect.top() + 8.0),
+                    Vec2::new(width - 28.0, 52.0),
+                );
+                let pill_resp = ui.interact(pill_rect, Id::new("sb_status_card"), Sense::click());
+                ui.painter().rect_filled(pill_rect, 12.0, if pill_resp.hovered() { sb_active } else { sb_card });
+                ui.painter().rect_stroke(pill_rect, 12.0, Stroke::new(1.0, sb_border), egui::StrokeKind::Inside);
+
+                let icon_box = Rect::from_min_size(
+                    Pos2::new(pill_rect.left() + 10.0, pill_rect.center().y - 14.0),
+                    Vec2::splat(28.0),
+                );
+                ui.painter().rect_filled(icon_box, 8.0, Color32::from_rgb(38, 56, 50));
+                icons::draw_folder_outline(ui.painter(), icon_box.center(), 13.0, sb_text);
+
+                ui.painter().text(
+                    Pos2::new(icon_box.right() + 10.0, pill_rect.center().y - 7.0),
+                    Align2::LEFT_CENTER,
+                    "Telegram Cloud",
+                    FontId::proportional(11.8),
+                    sb_text,
+                );
+                let sub_txt = if self.providers.telegram.connected {
+                    "Connected · Synced"
+                } else if self.telegram_is_connecting {
+                    "Connecting…"
+                } else {
+                    "Tap to connect"
+                };
+                ui.painter().text(
+                    Pos2::new(icon_box.right() + 10.0, pill_rect.center().y + 9.0),
+                    Align2::LEFT_CENTER,
+                    sub_txt,
+                    FontId::proportional(10.2),
+                    sb_muted,
+                );
+                let dot_col = if self.providers.telegram.connected {
+                    p.success
+                } else if self.telegram_is_connecting {
+                    p.star_gold
+                } else {
+                    sb_muted
+                };
+                ui.painter().circle_filled(Pos2::new(pill_rect.right() - 14.0, pill_rect.center().y), 3.6, dot_col);
+                if pill_resp.clicked() {
+                    self.show_account_modal = true;
+                }
+
+                // Bottom Sign out / Connect link
+                let foot_btn = Rect::from_min_size(
+                    Pos2::new(footer_rect.left() + 18.0, pill_rect.bottom() + 12.0),
+                    Vec2::new(120.0, 26.0),
+                );
+                let foot_resp = ui.interact(foot_btn, Id::new("sb_signout"), Sense::click());
+                ui.painter().text(
+                    Pos2::new(foot_btn.left(), foot_btn.center().y),
+                    Align2::LEFT_CENTER,
+                    if self.providers.telegram.connected { "Sign out" } else { "Sign in →" },
+                    FontId::proportional(11.8),
+                    if foot_resp.hovered() { sb_text } else { sb_muted },
+                );
+                if foot_resp.clicked() {
+                    if self.providers.telegram.connected {
+                        self.telegram_worker.send(TelegramCommand::Disconnect);
+                    } else {
+                        self.show_account_modal = true;
+                    }
+                }
+            });
+    }
+
     fn draw_main_area(&mut self, ctx: &egui::Context) {
         let p = self.palette;
 
@@ -393,9 +609,9 @@ impl NuvaDriveApp {
                 let show_folders_section =
                     self.active_nav == NavView::MyStorage && self.search_query.trim().is_empty();
 
-                // Top Navigation Bar (reference layout)
+                // Top Greeting / Header Row (Relay editorial style)
                 let (hdr, _) = ui.allocate_exact_size(
-                    Vec2::new(area.width(), 56.0),
+                    Vec2::new(area.width(), 64.0),
                     Sense::hover(),
                 );
                 ui.painter().rect_filled(hdr, 0.0, p.header_bg);
@@ -404,49 +620,27 @@ impl NuvaDriveApp {
                     Stroke::new(1.0, p.border_subtle),
                 );
 
-                // Logo + name
-                let logo_rect = Rect::from_min_size(
-                    Pos2::new(hdr.left() + 18.0, hdr.center().y - 12.0),
-                    Vec2::splat(24.0),
-                );
-                icons::draw_nuva_logo(ui.painter(), logo_rect);
+                let eyebrow = match self.active_nav {
+                    NavView::MyStorage => "WORKSPACE  ·  UNLIMITED TELEGRAM CLOUD",
+                    NavView::Starred => "PINNED ITEMS",
+                    NavView::Recent => "RECENTLY OPENED",
+                    NavView::Trash => "TRASH",
+                    NavView::Folder(_) => "TELEGRAM FOLDER",
+                };
                 ui.painter().text(
-                    Pos2::new(logo_rect.right() + 8.0, hdr.center().y),
+                    Pos2::new(hdr.left() + 26.0, hdr.top() + 18.0),
                     Align2::LEFT_CENTER,
-                    "Nuva Drive",
-                    FontId::proportional(14.0),
+                    eyebrow,
+                    FontId::proportional(9.5),
+                    p.text_muted,
+                );
+                ui.painter().text(
+                    Pos2::new(hdr.left() + 26.0, hdr.top() + 40.0),
+                    Align2::LEFT_CENTER,
+                    self.current_title(),
+                    FontId::proportional(20.0),
                     p.text_primary,
                 );
-
-                // Nav links: Drive, Starred, Recent, Trash
-                let nav_items: [(NavView, &str); 4] = [
-                    (NavView::MyStorage, "Drive"),
-                    (NavView::Starred, "Starred"),
-                    (NavView::Recent, "Recent"),
-                    (NavView::Trash, "Trash"),
-                ];
-                let mut nx = logo_rect.right() + 8.0 + 90.0;
-                for (nav, label) in nav_items {
-                    let active = self.active_nav == nav;
-                    let tw = label.len() as f32 * 7.2 + 12.0;
-                    let r = Rect::from_min_size(Pos2::new(nx, hdr.center().y - 14.0), Vec2::new(tw, 28.0));
-                    let resp = ui.interact(r, Id::new(("topnav", label)), Sense::click());
-                    ui.painter().text(
-                        r.center(),
-                        Align2::CENTER_CENTER,
-                        label,
-                        FontId::proportional(13.0),
-                        if active { p.text_primary } else { p.text_secondary },
-                    );
-                    if active {
-                        ui.painter().circle_filled(Pos2::new(r.center().x, r.bottom() - 2.0), 2.0, p.accent);
-                    }
-                    if resp.clicked() {
-                        self.active_nav = nav;
-                        self.selected_ids.clear();
-                    }
-                    nx += tw + 4.0;
-                }
 
                 // Center Search Bar
                 let sw = 380.0f32.min((hdr.width() - 420.0).max(180.0));
@@ -1020,19 +1214,81 @@ impl NuvaDriveApp {
                         let mut download_id = None;
 
                         if visible.is_empty() {
-                            ui.add_space(22.0);
-                            ui.vertical_centered(|ui| {
-                                ui.label(
-                                    RichText::new(match self.active_nav {
-                                        NavView::Starred => "No starred files yet — click a star icon on any file.",
-                                        NavView::Trash => "Trash is empty.",
-                                        _ => "No files here yet. Drop files below or click + New.",
-                                    })
-                                    .size(13.0)
-                                    .color(p.text_muted),
+                            // Relay signature editorial empty state card
+                            ui.add_space(18.0);
+                            let card_w = (area.width() - pad * 2.0).max(320.0);
+                            ui.horizontal(|ui| {
+                                ui.add_space(pad);
+                                let (er, _) = ui.allocate_exact_size(Vec2::new(card_w, 290.0), Sense::hover());
+                                ui.painter().rect_filled(er, 16.0, p.card_bg);
+                                icons::draw_dashed_rect(ui.painter(), er, p.border_strong, 5.0, 4.0);
+
+                                // Subtle orbital ring + coral & sage dots + floating icon square
+                                let ic = Pos2::new(er.center().x, er.top() + 92.0);
+                                ui.painter().circle_stroke(ic, 56.0, Stroke::new(1.0, p.border_subtle));
+                                ui.painter().circle_filled(Pos2::new(ic.x - 42.0, ic.y - 36.0), 3.5, p.accent);
+                                ui.painter().circle_filled(Pos2::new(ic.x + 48.0, ic.y - 24.0), 2.5, p.accent_secondary);
+                                ui.painter().circle_filled(Pos2::new(ic.x + 42.0, ic.y + 38.0), 2.5, p.success);
+                                let tile = Rect::from_center_size(ic, Vec2::splat(58.0));
+                                motion::draw_soft_shadow(ui.painter(), tile, 14.0, 0.35);
+                                ui.painter().rect_filled(tile, 14.0, p.card_bg);
+                                ui.painter().rect_stroke(tile, 14.0, Stroke::new(1.0, p.border_card), egui::StrokeKind::Inside);
+                                icons::draw_folder_outline(ui.painter(), ic, 22.0, p.text_primary);
+
+                                let headline = match self.active_nav {
+                                    NavView::Starred => "No starred files yet.",
+                                    NavView::Trash => "Trash is clean.",
+                                    _ => "All quiet. For now.",
+                                };
+                                ui.painter().text(
+                                    Pos2::new(er.center().x, er.top() + 174.0),
+                                    Align2::CENTER_CENTER,
+                                    headline,
+                                    FontId::proportional(20.0),
+                                    p.text_primary,
                                 );
+                                ui.painter().text(
+                                    Pos2::new(er.center().x, er.top() + 200.0),
+                                    Align2::CENTER_CENTER,
+                                    match self.active_nav {
+                                        NavView::Starred => "Star any file and it will appear right here.",
+                                        NavView::Trash => "Files you move to Trash inside Nuva Drive appear here.",
+                                        _ => "Drop files anywhere or connect Telegram to sync Saved Messages.",
+                                    },
+                                    FontId::proportional(12.2),
+                                    p.text_secondary,
+                                );
+
+                                // Pill action buttons: Coral primary + Cream secondary
+                                let btn_y = er.top() + 226.0;
+                                let b1 = Rect::from_min_size(Pos2::new(er.center().x - 148.0, btn_y), Vec2::new(138.0, 36.0));
+                                let b1_resp = ui.interact(b1, Id::new("empty_upload_btn"), Sense::click());
+                                ui.painter().rect_filled(b1, 18.0, if b1_resp.hovered() { p.accent_hover } else { p.accent });
+                                ui.painter().text(b1.center(), Align2::CENTER_CENTER, "Upload files", FontId::proportional(12.5), Color32::WHITE);
+                                if b1_resp.clicked() {
+                                    self.pick_upload_files(ctx);
+                                }
+
+                                let b2 = Rect::from_min_size(Pos2::new(er.center().x + 6.0, btn_y), Vec2::new(146.0, 36.0));
+                                let b2_resp = ui.interact(b2, Id::new("empty_conn_btn"), Sense::click());
+                                ui.painter().rect_filled(b2, 18.0, if b2_resp.hovered() { p.card_hover_bg } else { p.card_bg });
+                                ui.painter().rect_stroke(b2, 18.0, Stroke::new(1.0, p.border_strong), egui::StrokeKind::Inside);
+                                ui.painter().text(
+                                    b2.center(),
+                                    Align2::CENTER_CENTER,
+                                    if self.providers.telegram.connected { "Sync Cloud" } else { "Connect Telegram" },
+                                    FontId::proportional(12.2),
+                                    p.text_primary,
+                                );
+                                if b2_resp.clicked() {
+                                    if self.providers.telegram.connected {
+                                        self.telegram_worker.send(TelegramCommand::SyncAll);
+                                    } else {
+                                        self.show_account_modal = true;
+                                    }
+                                }
                             });
-                            ui.add_space(22.0);
+                            ui.add_space(12.0);
                         } else if self.view_mode == ViewMode::List {
                             for (idx, file) in visible.iter().enumerate() {
                                 let (rr, resp) = ui.allocate_exact_size(
@@ -2364,6 +2620,7 @@ impl eframe::App for NuvaDriveApp {
         }
         self.poll_telegram_events(ctx);
         self.handle_dropped_files(ctx);
+        self.draw_relay_sidebar(ctx);
         self.draw_main_area(ctx);
         self.draw_modals(ctx);
         self.draw_toast(ctx);
