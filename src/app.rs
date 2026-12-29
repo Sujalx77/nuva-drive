@@ -97,6 +97,13 @@ pub struct NuvaDriveApp {
     // Scroll-linked motion state
     main_scroll_y: f32,
     main_scroll_max: f32,
+
+    // Batch download progress & 15s auto-sync
+    dl_batch_total: usize,
+    dl_batch_done: usize,
+    dl_batch_current_name: String,
+    last_auto_sync: f64,
+    auto_sync_quiet: bool,
 }
 
 impl NuvaDriveApp {
@@ -209,6 +216,11 @@ impl NuvaDriveApp {
             setting_update_note: "You are on the latest version.",
             main_scroll_y: 0.0,
             main_scroll_max: 1.0,
+            dl_batch_total: 0,
+            dl_batch_done: 0,
+            dl_batch_current_name: String::new(),
+            last_auto_sync: 0.0,
+            auto_sync_quiet: false,
         }
     }
 
@@ -1068,7 +1080,13 @@ impl NuvaDriveApp {
                                         .filter(|f| self.selected_ids.contains(&f.id) && f.telegram_message_id.is_some())
                                         .count();
                                     if dl_count > 0 && ui.button(format!("Download ({dl_count})")).clicked() {
-                                        if let Some(dir) = rfd::FileDialog::new().pick_folder() {
+                                        let configured_dir = std::path::PathBuf::from(self.setting_download_dir.trim());
+                                        let target_dir = if !self.setting_download_dir.trim().is_empty() && configured_dir.is_dir() {
+                                            Some(configured_dir)
+                                        } else {
+                                            rfd::FileDialog::new().pick_folder()
+                                        };
+                                        if let Some(dir) = target_dir {
                                             let jobs: Vec<(i32, String)> = self
                                                 .files
                                                 .iter()
@@ -1076,6 +1094,9 @@ impl NuvaDriveApp {
                                                 .filter_map(|f| f.telegram_message_id.map(|mid| (mid, f.name.clone())))
                                                 .collect();
                                             let total = jobs.len();
+                                            self.dl_batch_total = total;
+                                            self.dl_batch_done = 0;
+                                            self.dl_batch_current_name = jobs.first().map(|(_, n)| n.clone()).unwrap_or_default();
                                             for (mid, name) in jobs {
                                                 let dest_path = dir.join(&name);
                                                 self.telegram_worker.send(TelegramCommand::DownloadFile {
@@ -1246,6 +1267,77 @@ impl NuvaDriveApp {
                                 }
                             });
                         });
+                        }
+
+                        // Top Dashed Dropzone Card (moved to top & wider/taller for easier dropping)
+                        if self.ui_show_dropzone && self.active_nav != NavView::Trash && self.active_nav != NavView::Notes {
+                            ui.add_space(10.0);
+                            let dz_w = (area.width() - pad * 2.0).max(280.0);
+                            ui.horizontal(|ui| {
+                                ui.add_space(pad);
+                                let (dz_r, dz_resp) =
+                                    ui.allocate_exact_size(Vec2::new(dz_w, 88.0), Sense::click());
+                                ui.painter().rect_filled(
+                                    dz_r,
+                                    12.0,
+                                    if dz_resp.hovered() || self.is_dragging_files {
+                                        p.accent_soft_bg
+                                    } else {
+                                        p.card_bg
+                                    },
+                                );
+                                let now_time = ctx.input(|i| i.time);
+                                let dz_pulse = motion::smooth_hover(
+                                    ctx,
+                                    Id::new("dz_pulse_anim"),
+                                    self.is_dragging_files,
+                                    0.2,
+                                );
+                                if dz_pulse > 0.01 {
+                                    for k in 0..2 {
+                                        let ph = (((now_time * 1.1) + k as f64 * 0.5) % 1.0) as f32;
+                                        motion::draw_ring_pulse(
+                                            ui.painter(),
+                                            dz_r,
+                                            12.0,
+                                            ph,
+                                            p.accent_secondary,
+                                            (70.0 * dz_pulse) as u8,
+                                        );
+                                    }
+                                }
+                                icons::draw_dashed_rect(
+                                    ui.painter(),
+                                    dz_r,
+                                    if dz_resp.hovered() || self.is_dragging_files { p.accent } else { p.border_strong },
+                                    6.0,
+                                    5.0,
+                                );
+                                let icon_rect = Rect::from_center_size(
+                                    Pos2::new(dz_r.left() + 42.0, dz_r.center().y),
+                                    Vec2::splat(34.0),
+                                );
+                                ui.painter().rect_filled(icon_rect, 8.0, p.accent_soft_bg);
+                                icons::draw_upload_tray(ui.painter(), icon_rect.center(), 16.0, p.accent_text);
+                                ui.painter().text(
+                                    Pos2::new(dz_r.left() + 72.0, dz_r.center().y - 8.0),
+                                    Align2::LEFT_CENTER,
+                                    format!("Drop files anywhere here to upload to {}", self.current_title()),
+                                    FontId::proportional(13.5),
+                                    p.text_primary,
+                                );
+                                ui.painter().text(
+                                    Pos2::new(dz_r.left() + 72.0, dz_r.center().y + 11.0),
+                                    Align2::LEFT_CENTER,
+                                    "or click to browse from your device · uploads straight to Telegram Cloud",
+                                    FontId::proportional(11.0),
+                                    p.text_muted,
+                                );
+                                if dz_resp.clicked() {
+                                    self.pick_upload_files(ctx);
+                                }
+                            });
+                            ui.add_space(6.0);
                         }
 
                         // FOLDERS section (horizontally scrollable with slide buttons)
@@ -2000,85 +2092,6 @@ impl NuvaDriveApp {
                             }
                         }
 
-                        // Bottom Dashed Dropzone Card (matches reference image)
-                        if self.ui_show_dropzone && self.active_nav != NavView::Trash && self.active_nav != NavView::Notes {
-                            ui.add_space(12.0);
-                            let dz_w = (area.width() - pad * 2.0).max(260.0);
-                            ui.horizontal(|ui| {
-                                ui.add_space(pad);
-                                let (dz_r, dz_resp) =
-                                    ui.allocate_exact_size(Vec2::new(dz_w, 64.0), Sense::click());
-                                ui.painter().rect_filled(
-                                    dz_r,
-                                    12.0,
-                                    if dz_resp.hovered() || self.is_dragging_files {
-                                        p.accent_soft_bg
-                                    } else {
-                                        p.card_bg
-                                    },
-                                );
-                                let now_time = ctx.input(|i| i.time);
-
-
-                                let dz_pulse = motion::smooth_hover(
-                                    ctx,
-                                    Id::new("dz_pulse_anim"),
-                                    self.is_dragging_files,
-                                    0.2,
-                                );
-                                if dz_pulse > 0.01 {
-                                    for k in 0..2 {
-                                        let ph = (((now_time * 1.1) + k as f64 * 0.5) % 1.0) as f32;
-                                        motion::draw_ring_pulse(
-                                            ui.painter(),
-                                            dz_r,
-                                            12.0,
-                                            ph,
-                                            p.accent_secondary,
-                                            (70.0 * dz_pulse) as u8,
-                                        );
-                                    }
-                                }
-
-                                icons::draw_dashed_rect(
-                                    ui.painter(),
-                                    dz_r,
-                                    if dz_resp.hovered() || self.is_dragging_files {
-                                        p.accent
-                                    } else {
-                                        p.border_strong
-                                    },
-                                    6.0,
-                                    5.0,
-                                );
-
-                                let icon_rect = Rect::from_center_size(
-                                    Pos2::new(dz_r.left() + 34.0, dz_r.center().y),
-                                    Vec2::splat(28.0),
-                                );
-                                ui.painter().rect_filled(icon_rect, 7.0, p.accent_soft_bg);
-                                icons::draw_upload_tray(ui.painter(), icon_rect.center(), 14.0, p.accent_text);
-
-                                ui.painter().text(
-                                    Pos2::new(dz_r.left() + 58.0, dz_r.center().y - 6.0),
-                                    Align2::LEFT_CENTER,
-                                    format!("Drop files to upload to {}", self.current_title()),
-                                    FontId::proportional(12.5),
-                                    p.text_primary,
-                                );
-                                ui.painter().text(
-                                    Pos2::new(dz_r.left() + 58.0, dz_r.center().y + 10.0),
-                                    Align2::LEFT_CENTER,
-                                    "or click to browse from your device",
-                                    FontId::proportional(10.5),
-                                    p.text_muted,
-                                );
-
-                                if dz_resp.clicked() {
-                                    self.pick_upload_files(ctx);
-                                }
-                            });
-                        }
                         // Footer bar (live status & real storage usage)
                         if self.ui_show_storage_bar {
                         ui.add_space(16.0);
@@ -3080,14 +3093,17 @@ impl NuvaDriveApp {
                             added_files += 1;
                         }
                     }
-                    if removed_files > 0 {
-                        self.set_toast(
-                            ctx,
-                            format!("Synced: +{added_files} added, -{removed_files} removed from Telegram"),
-                        );
-                    } else {
-                        self.set_toast(ctx, format!("Synced {added_files} cloud file(s) & {added_folders} folder(s)"));
+                    if !self.auto_sync_quiet {
+                        if removed_files > 0 {
+                            self.set_toast(
+                                ctx,
+                                format!("Synced: +{added_files} added, -{removed_files} removed from Telegram"),
+                            );
+                        } else {
+                            self.set_toast(ctx, format!("Synced {added_files} cloud file(s) & {added_folders} folder(s)"));
+                        }
                     }
+                    self.auto_sync_quiet = false;
                 }
                 TelegramEvent::Uploading { name } => {
                     self.set_toast(ctx, format!("Uploading {name} to Telegram Cloud…"));
@@ -3113,7 +3129,20 @@ impl NuvaDriveApp {
                     self.set_toast(ctx, "Saved note to Telegram Saved Messages!");
                 }
                 TelegramEvent::Downloading { name } => {
-                    self.set_toast(ctx, format!("Downloading '{name}' from Telegram Cloud…"));
+                    self.dl_batch_current_name = name.clone();
+                    if self.dl_batch_total == 0 {
+                        self.dl_batch_total = 1;
+                        self.dl_batch_done = 0;
+                    }
+                    self.set_toast(
+                        ctx,
+                        format!(
+                            "Downloading ({}/{}) '{}'…",
+                            (self.dl_batch_done + 1).min(self.dl_batch_total),
+                            self.dl_batch_total,
+                            name
+                        ),
+                    );
                 }
                 TelegramEvent::FileDownloaded { message_id, name, dest_path } => {
                     let thumb = Self::load_thumbnail(ctx, &dest_path);
@@ -3123,9 +3152,31 @@ impl NuvaDriveApp {
                             existing.texture = thumb;
                         }
                     }
-                    // Reveal the downloaded file in Windows Explorer/Finder so the user sees it immediately
-                    Self::reveal_path_in_folder(&dest_path);
-                    self.set_toast(ctx, format!("Downloaded '{name}' to {}", dest_path.display()));
+                    self.dl_batch_done = self.dl_batch_done.saturating_add(1);
+                    let batch_finished = self.dl_batch_done >= self.dl_batch_total;
+                    if batch_finished {
+                        let total = self.dl_batch_total;
+                        self.dl_batch_total = 0;
+                        self.dl_batch_done = 0;
+                        self.dl_batch_current_name.clear();
+                        // Open File Explorer ONCE after the whole batch finishes
+                        if self.setting_reveal_after_dl {
+                            Self::reveal_path_in_folder(&dest_path);
+                        }
+                        if total > 1 {
+                            self.set_toast(ctx, format!("Downloaded all {total} files!"));
+                        } else {
+                            self.set_toast(ctx, format!("Downloaded '{name}' to {}", dest_path.display()));
+                        }
+                    } else {
+                        self.set_toast(
+                            ctx,
+                            format!(
+                                "Downloaded {}/{} — '{}' done",
+                                self.dl_batch_done, self.dl_batch_total, name
+                            ),
+                        );
+                    }
                 }
                 TelegramEvent::PreviewCached { message_id, path } => {
                     let thumb = Self::load_thumbnail(ctx, &path);
@@ -3169,10 +3220,19 @@ impl NuvaDriveApp {
             self.set_toast(ctx, "Connect to Telegram first to download files.");
             return;
         }
-        if let Some(dest_path) = rfd::FileDialog::new()
-            .set_file_name(&file.name)
-            .save_file()
-        {
+        // Use the configured default download folder directly with no popup dialog
+        let configured_dir = std::path::PathBuf::from(self.setting_download_dir.trim());
+        let dest_path = if !self.setting_download_dir.trim().is_empty() && configured_dir.is_dir() {
+            Some(configured_dir.join(&file.name))
+        } else {
+            rfd::FileDialog::new()
+                .set_file_name(&file.name)
+                .save_file()
+        };
+        if let Some(dest_path) = dest_path {
+            self.dl_batch_total = 1;
+            self.dl_batch_done = 0;
+            self.dl_batch_current_name = file.name.clone();
             self.telegram_worker.send(TelegramCommand::DownloadFile {
                 message_id,
                 dest_path,
@@ -3182,6 +3242,45 @@ impl NuvaDriveApp {
     }
 
     fn draw_toast(&mut self, ctx: &egui::Context) {
+        // Persistent sleek download progress bar while a download batch is active
+        if self.dl_batch_total > 0 {
+            let done = self.dl_batch_done;
+            let total = self.dl_batch_total;
+            let frac = (done as f32 / total as f32).clamp(0.05, 1.0);
+            egui::Area::new(Id::new("nuva_dl_progress"))
+                .anchor(Align2::RIGHT_BOTTOM, Vec2::new(-22.0, -22.0))
+                .order(egui::Order::Tooltip)
+                .show(ctx, |ui| {
+                    egui::Frame::NONE
+                        .fill(self.palette.modal_bg)
+                        .stroke(Stroke::new(1.0, self.palette.accent))
+                        .corner_radius(CornerRadius::same(10))
+                        .inner_margin(Margin::symmetric(16, 10))
+                        .show(ui, |ui| {
+                            ui.set_min_width(300.0);
+                            ui.vertical(|ui| {
+                                ui.label(
+                                    RichText::new(format!(
+                                        "Downloading {done} / {total}  ·  {}",
+                                        self.dl_batch_current_name
+                                    ))
+                                    .size(12.0)
+                                    .color(self.palette.text_primary),
+                                );
+                                ui.add_space(6.0);
+                                let (bar_r, _) = ui.allocate_exact_size(Vec2::new(280.0, 5.0), Sense::hover());
+                                ui.painter().rect_filled(bar_r, 3.0, self.palette.border_strong);
+                                ui.painter().rect_filled(
+                                    Rect::from_min_size(bar_r.min, Vec2::new(bar_r.width() * frac, bar_r.height())),
+                                    3.0,
+                                    self.palette.accent,
+                                );
+                            });
+                        });
+                });
+            return;
+        }
+
         let now = ctx.input(|i| i.time);
         if let Some((msg, until)) = &self.toast {
             let remaining = (*until - now) as f32;
@@ -3238,6 +3337,18 @@ impl eframe::App for NuvaDriveApp {
             self.anim_sig = sig;
             self.anim_start = now;
         }
+        // Quiet auto-refresh every 15 seconds while connected and visible
+        let minimized = ctx.input(|i| i.viewport().minimized.unwrap_or(false));
+        if self.providers.telegram.connected && self.setting_auto_sync && !minimized {
+            if self.last_auto_sync <= 0.0 {
+                self.last_auto_sync = now;
+            } else if now - self.last_auto_sync >= 15.0 {
+                self.last_auto_sync = now;
+                self.auto_sync_quiet = true;
+                self.telegram_worker.send(TelegramCommand::SyncAll);
+            }
+        }
+
         self.poll_telegram_events(ctx);
         self.handle_dropped_files(ctx);
         self.draw_relay_sidebar(ctx);
