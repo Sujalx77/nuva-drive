@@ -7,6 +7,7 @@ mod providers;
 mod stream_server;
 mod telegram_worker;
 mod theme;
+#[allow(dead_code)]
 mod thumbnails;
 
 use app::NuvaDriveApp;
