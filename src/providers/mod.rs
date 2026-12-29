@@ -98,10 +98,13 @@ pub struct ProviderRegistry {
 }
 
 impl ProviderRegistry {
-    pub fn new(telegram_config: telegram::TelegramConfig) -> Self {
+    pub fn new(
+        telegram_config: telegram::TelegramConfig,
+        gdrive_config: google_drive::GoogleDriveConfig,
+    ) -> Self {
         Self {
             telegram: telegram::TelegramProvider::new(telegram_config),
-            google_drive: google_drive::GoogleDriveProvider::new(),
+            google_drive: google_drive::GoogleDriveProvider::new(gdrive_config),
         }
     }
 

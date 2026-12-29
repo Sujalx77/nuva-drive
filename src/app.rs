@@ -152,7 +152,7 @@ impl NuvaDriveApp {
             show_security_modal: false,
             show_account_modal: false,
             show_get_started: false,
-            providers: ProviderRegistry::new(saved_cfg),
+            providers: ProviderRegistry::new(saved_cfg, persistence::load_google_drive_config()),
             telegram_worker,
             telegram_status_note,
             telegram_code_input: String::new(),
@@ -384,11 +384,11 @@ impl NuvaDriveApp {
             .show(ctx, |ui| {
                 let panel_rect = ui.max_rect();
 
-                // Brand row: embedded rounded Nuva Drive logo (no orange outline) + bold nuva
-                let (brand_rect, _) = ui.allocate_exact_size(Vec2::new(width, 92.0), Sense::hover());
+                // Brand row: crisp rounded Nuva Drive emblem aligned cleanly with nuva / CLOUD DRIVE
+                let (brand_rect, _) = ui.allocate_exact_size(Vec2::new(width, 86.0), Sense::hover());
                 let logo_rect = Rect::from_min_size(
-                    Pos2::new(brand_rect.left() + 18.0, brand_rect.top() + 20.0),
-                    Vec2::splat(40.0),
+                    Pos2::new(brand_rect.left() + 20.0, brand_rect.center().y - 21.0),
+                    Vec2::splat(42.0),
                 );
                 if let Some(tex) = &self.logo_texture {
                     ui.painter().image(
@@ -400,15 +400,15 @@ impl NuvaDriveApp {
                 } else {
                     icons::draw_nuva_logo(ui.painter(), logo_rect.shrink(3.5));
                 }
-                let nuva_pos = Pos2::new(logo_rect.right() + 11.0, logo_rect.center().y - 1.0);
-                // Crisp bold rendering
-                ui.painter().text(nuva_pos, Align2::LEFT_CENTER, "nuva", FontId::proportional(27.0), sb_text);
-                ui.painter().text(Pos2::new(nuva_pos.x + 0.6, nuva_pos.y), Align2::LEFT_CENTER, "nuva", FontId::proportional(27.0), sb_text);
+                let text_x = logo_rect.right() + 12.0;
+                let nuva_pos = Pos2::new(text_x, logo_rect.center().y - 7.0);
+                ui.painter().text(nuva_pos, Align2::LEFT_CENTER, "nuva", FontId::proportional(25.0), sb_text);
+                ui.painter().text(Pos2::new(nuva_pos.x + 0.55, nuva_pos.y), Align2::LEFT_CENTER, "nuva", FontId::proportional(25.0), sb_text);
                 ui.painter().text(
-                    Pos2::new(logo_rect.right() + 12.0, logo_rect.bottom() + 14.0),
+                    Pos2::new(text_x + 1.0, logo_rect.center().y + 13.0),
                     Align2::LEFT_CENTER,
                     "CLOUD DRIVE",
-                    FontId::proportional(9.8),
+                    FontId::proportional(9.2),
                     sb_muted,
                 );
 
@@ -941,7 +941,7 @@ impl NuvaDriveApp {
                 );
                 let mut main_scroll_y = self.main_scroll_y;
                 let mut main_scroll_max = self.main_scroll_max;
-                ui.allocate_ui_at_rect(body_rect, |ui| {
+                ui.allocate_new_ui(egui::UiBuilder::new().max_rect(body_rect), |ui| {
                 ui.set_clip_rect(body_rect);
                 let main_scroll_out = ScrollArea::vertical()
                     .id_salt("nuva_main_scroll")
@@ -2228,16 +2228,18 @@ impl NuvaDriveApp {
                 });
         }
 
-        // Storage Options Modal (backed by ProviderRegistry)
+        // Storage Options Modal (Phase 1 Telegram Cloud + Phase 2 Google Drive)
         if self.show_storage_modal {
             let entries = self.providers.entries();
+            let mut gdrive_toast: Option<String> = None;
             egui::Window::new("Storage Options")
                 .order(egui::Order::Foreground)
                 .collapsible(false)
                 .resizable(false)
                 .anchor(Align2::CENTER_CENTER, Vec2::ZERO)
-                .fixed_size(Vec2::new(420.0, 260.0))
+                .default_width(440.0)
                 .show(ctx, |ui| {
+                    ui.set_min_width(410.0);
                     ui.label(RichText::new("Cloud Storage Providers").strong().color(p.text_primary));
                     ui.add_space(8.0);
                     for entry in &entries {
@@ -2260,27 +2262,42 @@ impl NuvaDriveApp {
                                     });
                                 });
                                 ui.label(RichText::new(entry.summary).size(11.0).color(p.text_secondary));
-                                if entry.capabilities.unlimited_storage {
-                                    ui.label(RichText::new("Unlimited storage · Channels as folders · Media streaming").size(10.5).color(p.text_muted));
-                                } else {
-                                    ui.label(RichText::new(format!("Phase {} · OAuth 2.0 + Drive API v3", entry.phase)).size(10.5).color(p.text_muted));
-                                }
                             });
                         ui.add_space(6.0);
                     }
+                    ui.add_space(6.0);
+                    ui.separator();
+                    ui.add_space(6.0);
+                    ui.label(RichText::new("Phase 2 · Google Drive OAuth 2.0 Setup").strong().size(12.0).color(p.text_primary));
+                    ui.label(RichText::new("Create a Desktop OAuth Client ID in Google Cloud Console (Drive API enabled).").size(10.5).color(p.text_muted));
+                    ui.add_space(6.0);
+                    ui.label(RichText::new("Client ID").size(11.0).color(p.text_secondary));
+                    ui.add(TextEdit::singleline(&mut self.providers.google_drive.config.client_id).hint_text("xxxx.apps.googleusercontent.com").desired_width(f32::INFINITY));
                     ui.add_space(4.0);
-                    ui.label(RichText::new(format!("Total used: {} · Unlimited Telegram Cloud", format_bytes(self.total_used_bytes()))).size(11.5).color(p.text_muted));
+                    ui.label(RichText::new("Client Secret").size(11.0).color(p.text_secondary));
+                    ui.add(TextEdit::singleline(&mut self.providers.google_drive.config.client_secret).password(true).hint_text("GOCSPX-...").desired_width(f32::INFINITY));
                     ui.add_space(10.0);
-                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        if ui.button("Close").clicked() {
-                            self.show_storage_modal = false;
+                    ui.horizontal(|ui| {
+                        if ui.button("Save Google Drive Keys").clicked() {
+                            match persistence::save_google_drive_config(&self.providers.google_drive.config) {
+                                Ok(_) => gdrive_toast = Some("Saved Google Drive OAuth keys locally".to_string()),
+                                Err(e) => gdrive_toast = Some(format!("Save error: {e}")),
+                            }
                         }
                         if ui.button("Configure Telegram…").clicked() {
                             self.show_storage_modal = false;
                             self.show_account_modal = true;
                         }
+                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                            if ui.button("Close").clicked() {
+                                self.show_storage_modal = false;
+                            }
+                        });
                     });
                 });
+            if let Some(msg) = gdrive_toast {
+                self.set_toast(ctx, msg);
+            }
         }
 
         // Privacy & Security Modal
