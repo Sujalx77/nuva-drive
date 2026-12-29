@@ -138,6 +138,24 @@ pub fn draw_shield_check(painter: &Painter, center: Pos2, size: f32, color: Colo
     );
 }
 
+pub fn draw_gear(painter: &Painter, center: Pos2, size: f32, color: Color32) {
+    let outer_r = size * 0.44;
+    let inner_r = size * 0.22;
+    let stroke = Stroke::new(1.3, color);
+    painter.circle_stroke(center, outer_r * 0.78, stroke);
+    painter.circle_stroke(center, inner_r, stroke);
+    for i in 0..8 {
+        let a = i as f32 * std::f32::consts::FRAC_PI_4;
+        painter.line_segment(
+            [
+                Pos2::new(center.x + outer_r * 0.72 * a.cos(), center.y + outer_r * 0.72 * a.sin()),
+                Pos2::new(center.x + outer_r * 1.05 * a.cos(), center.y + outer_r * 1.05 * a.sin()),
+            ],
+            Stroke::new(1.8, color),
+        );
+    }
+}
+
 pub fn draw_sun(painter: &Painter, center: Pos2, size: f32, color: Color32) {
     let r = size * 0.24;
     let stroke = Stroke::new(1.3, color);

@@ -104,6 +104,7 @@ pub struct NuvaDriveApp {
     dl_batch_current_name: String,
     last_auto_sync: f64,
     auto_sync_quiet: bool,
+    is_syncing: bool,
 }
 
 impl NuvaDriveApp {
@@ -221,6 +222,7 @@ impl NuvaDriveApp {
             dl_batch_current_name: String::new(),
             last_auto_sync: 0.0,
             auto_sync_quiet: false,
+            is_syncing: false,
         }
     }
 
@@ -867,6 +869,25 @@ impl NuvaDriveApp {
                     );
                 }
 
+                // Upper-right Settings gear icon button (icon only, no text)
+                let gear_rect = Rect::from_center_size(
+                    Pos2::new(sun_rect.left() - 28.0, hdr.center().y),
+                    Vec2::splat(28.0),
+                );
+                let gear_resp = ui.interact(gear_rect, Id::new("hdr_settings_gear"), Sense::click());
+                if gear_resp.hovered() || self.show_storage_modal {
+                    ui.painter().rect_filled(gear_rect, 6.0, p.card_hover_bg);
+                }
+                icons::draw_gear(
+                    ui.painter(),
+                    gear_rect.center(),
+                    14.5,
+                    if self.show_storage_modal { p.accent } else { p.text_secondary },
+                );
+                if gear_resp.clicked() {
+                    self.show_storage_modal = !self.show_storage_modal;
+                }
+
                 // Live Telegram connection status (clickable to open login modal)
                 let (dot_color, conn_label) = if self.providers.telegram.connected {
                     (p.success, "Connected")
@@ -876,7 +897,7 @@ impl NuvaDriveApp {
                     (p.text_muted, "Not connected")
                 };
                 let conn_rect = Rect::from_min_size(
-                    Pos2::new(sun_rect.left() - 22.0 - 114.0, hdr.center().y - 13.0),
+                    Pos2::new(gear_rect.left() - 122.0, hdr.center().y - 13.0),
                     Vec2::new(110.0, 26.0),
                 );
                 let conn_resp = ui.interact(conn_rect, Id::new("hdr_conn_status"), Sense::click());
@@ -896,7 +917,7 @@ impl NuvaDriveApp {
                 }
 
                 let shield_rect = Rect::from_center_size(
-                    Pos2::new(sun_rect.left() - 22.0, hdr.center().y),
+                    Pos2::new(conn_rect.left() - 18.0, hdr.center().y),
                     Vec2::splat(28.0),
                 );
                 let shield_resp = ui.interact(shield_rect, Id::new("hdr_shield"), Sense::click());
@@ -3030,6 +3051,7 @@ impl NuvaDriveApp {
                     self.telegram_worker.send(TelegramCommand::SyncAll);
                 }
                 TelegramEvent::Synced { folders, files, notes } => {
+                    self.is_syncing = false;
                     self.notes = notes
                         .into_iter()
                         .map(|n| SavedNote {
@@ -3179,17 +3201,24 @@ impl NuvaDriveApp {
                     }
                 }
                 TelegramEvent::PreviewCached { message_id, path } => {
-                    let thumb = Self::load_thumbnail(ctx, &path);
-                    if let Some(existing) = self.files.iter_mut().find(|f| f.telegram_message_id == Some(message_id)) {
-                        let needs_local = existing
-                            .local_path
-                            .as_ref()
-                            .map(|p| !p.exists())
-                            .unwrap_or(true);
-                        if needs_local {
-                            existing.local_path = Some(path);
-                        }
-                        if existing.texture.is_none() {
+                    // Only decode image on UI thread if thumbnail isn't already loaded (prevents freeze!)
+                    let already_has_tex = self
+                        .files
+                        .iter()
+                        .find(|f| f.telegram_message_id == Some(message_id))
+                        .map(|f| f.texture.is_some())
+                        .unwrap_or(true);
+                    if !already_has_tex {
+                        let thumb = Self::load_thumbnail(ctx, &path);
+                        if let Some(existing) = self.files.iter_mut().find(|f| f.telegram_message_id == Some(message_id)) {
+                            let needs_local = existing
+                                .local_path
+                                .as_ref()
+                                .map(|p| !p.exists())
+                                .unwrap_or(true);
+                            if needs_local {
+                                existing.local_path = Some(path);
+                            }
                             existing.texture = thumb;
                         }
                     }
@@ -3203,6 +3232,7 @@ impl NuvaDriveApp {
                     self.set_toast(ctx, "Disconnected from Telegram");
                 }
                 TelegramEvent::Error(msg) => {
+                    self.is_syncing = false;
                     self.telegram_is_connecting = false;
                     self.telegram_status_note = msg.clone();
                     self.set_toast(ctx, msg);
@@ -3337,14 +3367,20 @@ impl eframe::App for NuvaDriveApp {
             self.anim_sig = sig;
             self.anim_start = now;
         }
-        // Quiet auto-refresh every 15 seconds while connected and visible
+        // Quiet non-overlapping auto-refresh every 45s while connected, idle, and visible (prevents UI freeze)
         let minimized = ctx.input(|i| i.viewport().minimized.unwrap_or(false));
-        if self.providers.telegram.connected && self.setting_auto_sync && !minimized {
+        if self.providers.telegram.connected
+            && self.setting_auto_sync
+            && !minimized
+            && !self.is_syncing
+            && self.dl_batch_total == 0
+        {
             if self.last_auto_sync <= 0.0 {
                 self.last_auto_sync = now;
-            } else if now - self.last_auto_sync >= 15.0 {
+            } else if now - self.last_auto_sync >= 45.0 {
                 self.last_auto_sync = now;
                 self.auto_sync_quiet = true;
+                self.is_syncing = true;
                 self.telegram_worker.send(TelegramCommand::SyncAll);
             }
         }
