@@ -280,14 +280,12 @@ impl TelegramWorker {
                                         });
                                         continue;
                                     }
-                                    if let Ok(rows) = tg.get_messages_by_id(saved_peer, &[mid]).await {
-                                        if let Some(Some(msg)) = rows.first() {
-                                            if matches!(msg.download_media(&target).await, Ok(true)) {
-                                                let _ = evt_tx.send(TelegramEvent::PreviewCached {
-                                                    message_id: mid,
-                                                    path: target,
-                                                });
-                                            }
+                                    if let Some(msg) = find_saved_message(tg, saved_peer, mid).await {
+                                        if matches!(msg.download_media(&target).await, Ok(true)) {
+                                            let _ = evt_tx.send(TelegramEvent::PreviewCached {
+                                                message_id: mid,
+                                                path: target,
+                                            });
                                         }
                                     }
                                 }
@@ -355,15 +353,8 @@ impl TelegramWorker {
                                     id: PeerId::self_user(),
                                     auth: PeerAuth::default(),
                                 };
-                                let rows = match tg.get_messages_by_id(saved_peer, &[message_id]).await {
-                                    Ok(r) => r,
-                                    Err(e) => {
-                                        let _ = evt_tx.send(TelegramEvent::Error(format!("Failed to locate '{display_name}' on Telegram: {e}")));
-                                        continue;
-                                    }
-                                };
-                                let Some(Some(msg)) = rows.first() else {
-                                    let _ = evt_tx.send(TelegramEvent::Error(format!("'{display_name}' was not found in Saved Messages.")));
+                                let Some(msg) = find_saved_message(tg, saved_peer, message_id).await else {
+                                    let _ = evt_tx.send(TelegramEvent::Error(format!("'{display_name}' (id {message_id}) was not found in Saved Messages.")));
                                     continue;
                                 };
                                 match msg.download_media(&dest_path).await {
@@ -412,19 +403,17 @@ impl TelegramWorker {
                                     id: PeerId::self_user(),
                                     auth: PeerAuth::default(),
                                 };
-                                if let Ok(rows) = tg.get_messages_by_id(saved_peer, &[message_id]).await {
-                                    if let Some(Some(msg)) = rows.first() {
-                                        match msg.download_media(&target).await {
-                                            Ok(true) => {
-                                                let _ = evt_tx.send(TelegramEvent::PreviewCached {
-                                                    message_id,
-                                                    path: target,
-                                                });
-                                            }
-                                            Ok(false) => {}
-                                            Err(e) => {
-                                                let _ = evt_tx.send(TelegramEvent::Error(format!("Preview download failed: {e}")));
-                                            }
+                                if let Some(msg) = find_saved_message(tg, saved_peer, message_id).await {
+                                    match msg.download_media(&target).await {
+                                        Ok(true) => {
+                                            let _ = evt_tx.send(TelegramEvent::PreviewCached {
+                                                message_id,
+                                                path: target,
+                                            });
+                                        }
+                                        Ok(false) => {}
+                                        Err(e) => {
+                                            let _ = evt_tx.send(TelegramEvent::Error(format!("Preview download failed: {e}")));
                                         }
                                     }
                                 }
@@ -450,6 +439,31 @@ impl TelegramWorker {
     pub fn send(&self, cmd: TelegramCommand) {
         let _ = self.tx.send(cmd);
     }
+}
+
+async fn find_saved_message(
+    tg: &Client,
+    saved_peer: PeerRef,
+    message_id: i32,
+) -> Option<grammers_client::types::Message> {
+    if let Ok(rows) = tg.get_messages_by_id(saved_peer, &[message_id]).await {
+        if let Some(Some(msg)) = rows.into_iter().next() {
+            return Some(msg);
+        }
+    }
+    // Fallback: iterate Saved Messages directly (bypasses PeerAuth mismatch on self peer)
+    let mut msgs = tg.iter_messages(saved_peer);
+    let mut checked = 0usize;
+    while let Ok(Some(msg)) = msgs.next().await {
+        if msg.id() == message_id {
+            return Some(msg);
+        }
+        checked += 1;
+        if checked >= 300 {
+            break;
+        }
+    }
+    None
 }
 
 fn message_to_remote_file(msg: &grammers_client::types::Message) -> Option<RemoteFile> {
