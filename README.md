@@ -1,4 +1,4 @@
-<p align="center"><img src=".github/assets/logo.png" width="104" alt="Nuva Drive logo"></p>
+<p align="center"><img src=".github/assets/logo.gif" width="82%" alt="Nuva Drive animated intro"></p>
 
 <h1 align="center">Nuva Drive</h1>
 
